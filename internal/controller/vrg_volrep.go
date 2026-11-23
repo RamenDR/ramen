@@ -3851,15 +3851,22 @@ func replicationHealthyPVCMessage(protectedPVC *ramendrv1alpha1.ProtectedPVC, co
 
 // Checks and requeues reconciler of VM resource cleanup.
 // ensureSecondaryState orchestrates cleanup of resources when VRG is in secondary state.
-// This wrapper function ensures proper requeue behavior for both velero backup cleanup and
+// This wrapper function ensures proper requeue behavior for both kube objects backup cleanup and
 // VM-specific resource cleanup. Returns true if requeue is needed.
 func (v *VRGInstance) ensureSecondaryState() bool {
-	// Clean up velero backup CRs owned by this VRG while preserving S3 backup data.
-	// This applies to ALL discovered apps (vm-recipe and others) to prevent stale backup
-	// CRs from accumulating on secondary clusters while ensuring the backup data remains
-	// available for future recovery operations.
-	if err := v.cleanupVeleroBackupsForSecondary(); err != nil {
-		v.log.Error(err, "Failed to cleanup velero backups for secondary, will requeue")
+	// Ensure kube objects backups are in secondary state
+	if err := v.ensureSecondaryKubeObjectProtectionState(); err != nil {
+		v.log.Error(err, "Failed to ensure kube objects backups ready for secondary, will requeue")
+
+		return true
+	}
+
+	// Clean up kube objects backup requests owned by this VRG while preserving the
+	// underlying protected data. This applies to ALL discovered apps (vm-recipe and others)
+	// to prevent stale backup requests from accumulating on secondary clusters while ensuring
+	// the backup data remains available for future recovery operations.
+	if err := v.kubeObjectsCleanupBackupsForSecondary(); err != nil {
+		v.log.Error(err, "Failed to cleanup kubeobject backups for secondary, will requeue")
 		// Requeue on cleanup failure to retry - don't proceed to status update with stale CRs
 		return true
 	}
