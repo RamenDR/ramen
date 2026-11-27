@@ -101,6 +101,12 @@ func aggregateRestoreState(restores []restoresv1beta1.Restore) restoreState {
 func klusterletConfigCreated(kc *klusterletconfigv1alpha1.KlusterletConfig) bool {
 	return kc.GetLabels()[rmnutil.CreatedByRamenLabel] == klusterletConfigCreatedByRamen
 }
+
+// klusterletConfigModified tells whether Ramen modified the KlusterletConfig.
+func klusterletConfigModified(kc *klusterletconfigv1alpha1.KlusterletConfig) bool {
+	return kc.GetLabels()[rmnutil.CreatedByRamenLabel] == klusterletConfigModifiedByRamen
+}
+
 // klusterletConfigResetPending tells whether Ramen changed the KlusterletConfig and has not reset it:
 // Ramen created it, or modified it and recorded the original value. A config with neither marker is
 // never reset.
@@ -113,7 +119,7 @@ func klusterletConfigResetPending(kc *klusterletconfigv1alpha1.KlusterletConfig)
 		return true
 	}
 
-	if kc.GetLabels()[rmnutil.CreatedByRamenLabel] != klusterletConfigModifiedByRamen {
+	if !klusterletConfigModified(kc) {
 		return false
 	}
 
@@ -151,7 +157,9 @@ func unsettledDRPCs(drpcs []rmn.DRPlacementControl) int {
 // reconciliation so that it is re-run on every reconcile (the DRPC requeues at least once every
 // StatusCheckDelay). It returns ErrNoManagedClustersRestore when there is no Restore of managed
 // clusters, and another error on failure, including when a Restore is in the Error phase.
-func EnsureKlusterletConfigForRestore(ctx context.Context, c client.Client, ramenConfig *rmn.RamenConfig) error {
+func EnsureKlusterletConfigForRestore(
+	ctx context.Context, c client.Client, ramenConfig *rmn.RamenConfig,
+) error {
 	log := ctrl.Log.WithName("acmrestore")
 
 	restoreList := &restoresv1beta1.RestoreList{}
@@ -241,12 +249,12 @@ func getGlobalKlusterletConfig(
 // ensureGlobalKlusterletConfig creates or updates the global KlusterletConfig (kc is nil if it does
 // not exist) so that its spec.appliedManifestWorkEvictionGracePeriod equals gracePeriod, and records
 // what a later reset needs. A created object gets the created-by-ramen label "true". A modified
-// object gets the label "false" and the original grace period recorded once. If createOnly is set,
+// object gets the label "false" and the original grace period recorded once. If skipUpdate is set,
 // an existing object is left untouched: gracePeriod is then only a fallback and must not override
 // an existing value.
 func ensureGlobalKlusterletConfig(
 	ctx context.Context, c client.Client, kc *klusterletconfigv1alpha1.KlusterletConfig, gracePeriod string,
-	createOnly bool,
+	skipUpdate bool,
 ) error {
 	log := ctrl.Log.WithName("acmrestore")
 
@@ -270,7 +278,7 @@ func ensureGlobalKlusterletConfig(
 		return nil
 	}
 
-	if createOnly {
+	if skipUpdate {
 		return nil
 	}
 
@@ -341,15 +349,9 @@ func resetGlobalKlusterletConfig(
 	ctx context.Context, c client.Client, kc *klusterletconfigv1alpha1.KlusterletConfig,
 ) error {
 	log := ctrl.Log.WithName("acmrestore")
-	annotations := kc.GetAnnotations()
-	original := annotations[klusterletConfigOriginalAnnotation]
-	created := klusterletConfigCreated(kc)
-
-	delete(annotations, klusterletConfigOriginalAnnotation)
-	rmnutil.RemoveLabel(kc, rmnutil.CreatedByRamenLabel, nil)
 
 	switch {
-	case created:
+	case klusterletConfigCreated(kc):
 		kc.Spec.AppliedManifestWorkEvictionGracePeriod = ""
 
 		if apiequality.Semantic.DeepEqual(kc.Spec, klusterletconfigv1alpha1.KlusterletConfigSpec{}) {
@@ -367,14 +369,23 @@ func resetGlobalKlusterletConfig(
 
 		log.Info("KlusterletConfig has other fields set, clearing only the grace period",
 			"name", klusterletConfigGlobalName)
-	default:
+
+	case klusterletConfigModified(kc):
+		annotations := kc.GetAnnotations()
+		original := annotations[klusterletConfigOriginalAnnotation]
+
+		delete(annotations, klusterletConfigOriginalAnnotation)
+		kc.SetAnnotations(annotations)
+		rmnutil.RemoveLabel(kc, rmnutil.CreatedByRamenLabel, nil)
+
 		log.Info("Restoring KlusterletConfig eviction grace period",
 			"name", klusterletConfigGlobalName, "evictionGracePeriod", original)
 
 		kc.Spec.AppliedManifestWorkEvictionGracePeriod = original
-	}
 
-	kc.SetAnnotations(annotations)
+	default:
+		return nil
+	}
 
 	if err := c.Update(ctx, kc); err != nil {
 		if k8serrors.IsConflict(err) {
