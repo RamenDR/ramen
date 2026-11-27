@@ -76,7 +76,7 @@ func TestEnsureKlusterletConfigForRestore(t *testing.T) {
 		g.Expect(kc.Spec.AppliedManifestWorkEvictionGracePeriod).To(BeEmpty())
 	})
 
-	t.Run("reports whether a Restore of managed clusters was ensured", func(t *testing.T) {
+	t.Run("reports whether a Restore of managed clusters exists", func(t *testing.T) {
 		g := NewWithT(t)
 
 		c := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(newRestores("skip", "")...).Build()
@@ -84,7 +84,8 @@ func TestEnsureKlusterletConfigForRestore(t *testing.T) {
 		g.Expect(err).To(MatchError(controllers.ErrNoManagedClustersRestore))
 
 		c = fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(newRestores("latest")...).Build()
-		g.Expect(controllers.EnsureKlusterletConfigForRestore(ctx, c, &rmn.RamenConfig{})).To(Succeed())
+		err = controllers.EnsureKlusterletConfigForRestore(ctx, c, &rmn.RamenConfig{})
+		g.Expect(err).NotTo(HaveOccurred())
 	})
 
 	t.Run("Restore with managed clusters creates global KlusterletConfig", func(t *testing.T) {
@@ -379,7 +380,8 @@ func TestKlusterletConfigMarkers(t *testing.T) {
 	}
 
 	ensure := func(c client.Client, ramenConfig *rmn.RamenConfig) {
-		NewWithT(t).Expect(controllers.EnsureKlusterletConfigForRestore(ctx, c, ramenConfig)).To(Succeed())
+		err := controllers.EnsureKlusterletConfigForRestore(ctx, c, ramenConfig)
+		NewWithT(t).Expect(err).NotTo(HaveOccurred())
 	}
 
 	getKC := func(c client.Client) *klusterletconfigv1alpha1.KlusterletConfig {
@@ -686,10 +688,14 @@ func TestKlusterletConfigReset(t *testing.T) {
 		_, err = getKC(c)
 		g.Expect(k8serrors.IsNotFound(err)).To(BeTrue())
 
-		g.Expect(controllers.EnsureKlusterletConfigForRestore(ctx, c, cfg)).To(Succeed())
+		err = controllers.EnsureKlusterletConfigForRestore(ctx, c, cfg)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		_, err = getKC(c)
+		g.Expect(k8serrors.IsNotFound(err)).To(BeTrue())
 	})
 
-	t.Run("a created config with extra spec fields keeps the object, drops the label", func(t *testing.T) {
+	t.Run("a created config with extra spec fields keeps the object and the label", func(t *testing.T) {
 		g := NewWithT(t)
 		kcObj := newKC("24h", map[string]string{kcCreatedLabel: "true"}, nil)
 		kcObj.Spec.HubKubeAPIServerURL = "https://hub"
@@ -701,10 +707,15 @@ func TestKlusterletConfigReset(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(kc.Spec.AppliedManifestWorkEvictionGracePeriod).To(BeEmpty())
 		g.Expect(kc.Spec.HubKubeAPIServerURL).To(Equal("https://hub"))
-		g.Expect(kc.Labels).NotTo(HaveKey(kcCreatedLabel))
+		g.Expect(kc.Labels).To(HaveKeyWithValue(kcCreatedLabel, "true"))
 
-		// Nothing is pending afterwards.
+		// The label is kept, so the reset stays pending and is idempotent.
 		g.Expect(run(c)).To(Succeed())
+
+		kc, err = getKC(c)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(kc.Spec.AppliedManifestWorkEvictionGracePeriod).To(BeEmpty())
+		g.Expect(kc.Spec.HubKubeAPIServerURL).To(Equal("https://hub"))
 	})
 
 	t.Run("a new active Restore during verification ensures again", func(t *testing.T) {
