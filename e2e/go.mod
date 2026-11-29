@@ -13,9 +13,9 @@ require (
 	github.com/ramendr/recipe v0.0.0-20250507125257-0295a01da567
 	github.com/spf13/viper v1.21.0
 	go.uber.org/zap v1.28.0
-	k8s.io/api v0.37.2
-	k8s.io/apimachinery v0.37.2
-	k8s.io/client-go v0.37.2
+	k8s.io/api v0.37.3
+	k8s.io/apimachinery v0.37.3
+	k8s.io/client-go v0.37.3
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/kubectl v0.37.2
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
