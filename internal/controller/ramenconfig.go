@@ -47,6 +47,11 @@ const (
 	drClusterOperatorChannelNameDefault               = "alpha"
 	drClusterOperatorCatalogSourceNameDefault         = "ramen-catalog"
 	drClusterOperatorClusterServiceVersionNameDefault = drClusterOperatorPackageNameDefault + ".v0.0.1"
+	recipeOperatorPackageNameDefault                  = "recipe"
+	recipeOperatorChannelNameDefault                  = "alpha"
+	recipeOperatorClusterServiceVersionNameDefault    = recipeOperatorPackageNameDefault + ".v0.0.1"
+	recipeSubscriptionName                            = "recipe-subscription"
+	drClusterSubscriptionName                         = "ramen-dr-cluster-subscription"
 	DefaultCephFSCSIDriverName                        = "openshift-storage.cephfs.csi.ceph.com"
 	VeleroNamespaceNameDefault                        = "velero"
 	veleroNamespaceNameDefaultOCP                     = "openshift-adp"
@@ -104,6 +109,7 @@ func DefaultRamenConfig(controllerType ramendrv1alpha1.ControllerType) *ramendrv
 
 	cfg.DrClusterOperator.DeploymentAutomationEnabled = true
 	cfg.DrClusterOperator.S3SecretDistributionEnabled = true
+	cfg.RecipeOperator.DeploymentAutomationEnabled = true
 
 	cfg.KubeObjectProtection.VeleroNamespaceName = VeleroNamespaceNameDefault
 	cfg.VolSync.DestinationCopyMethod = "Direct"
@@ -550,6 +556,21 @@ func applyDrClusterOperatorFromSubscription(
 	dco.ClusterServiceVersionName = strings.Replace(csvName, hubSubstring, drClusterReplacement, 1)
 }
 
+// applyRecipeOperatorFromSubscription copies channel and catalog settings from
+// the hub operator Subscription onto RecipeOperator. Package and CSV stay at
+// Recipe defaults unless already set on the config.
+func applyRecipeOperatorFromSubscription(
+	sub *operatorsv1alpha1.Subscription,
+	cfg *ramendrv1alpha1.RamenConfig,
+) {
+	spec := sub.Spec
+	ro := &cfg.RecipeOperator
+
+	ro.ChannelName = spec.Channel
+	ro.CatalogSourceName = spec.CatalogSource
+	ro.CatalogSourceNamespaceName = spec.CatalogSourceNamespace
+}
+
 func updateDrClusterOperatorFromSubscription(ctx context.Context, apiReader client.Reader,
 	cfg *ramendrv1alpha1.RamenConfig,
 	log logr.Logger,
@@ -565,6 +586,7 @@ func updateDrClusterOperatorFromSubscription(ctx context.Context, apiReader clie
 	}
 
 	applyDrClusterOperatorFromSubscription(sub, cfg)
+	applyRecipeOperatorFromSubscription(sub, cfg)
 
 	if sub.Namespace == openshiftOperatorsNamespace {
 		cfg.DrClusterOperator.NamespaceName = openshiftDRSystemNamespace
@@ -638,6 +660,54 @@ func drClusterOperatorClusterServiceVersionNameOrDefault(ramenConfig *ramendrv1a
 	}
 
 	return ramenConfig.DrClusterOperator.ClusterServiceVersionName
+}
+
+func recipeOperatorChannelNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.RecipeOperator.ChannelName == "" {
+		return recipeOperatorChannelNameDefault
+	}
+
+	return ramenConfig.RecipeOperator.ChannelName
+}
+
+func recipeOperatorPackageNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.RecipeOperator.PackageName == "" {
+		return recipeOperatorPackageNameDefault
+	}
+
+	return ramenConfig.RecipeOperator.PackageName
+}
+
+func recipeOperatorNamespaceNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.RecipeOperator.NamespaceName == "" {
+		return drClusterOperatorNamespaceNameOrDefault(ramenConfig)
+	}
+
+	return ramenConfig.RecipeOperator.NamespaceName
+}
+
+func recipeOperatorCatalogSourceNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.RecipeOperator.CatalogSourceName == "" {
+		return drClusterOperatorCatalogSourceNameOrDefault(ramenConfig)
+	}
+
+	return ramenConfig.RecipeOperator.CatalogSourceName
+}
+
+func recipeOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.RecipeOperator.CatalogSourceNamespaceName == "" {
+		return drClusterOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig)
+	}
+
+	return ramenConfig.RecipeOperator.CatalogSourceNamespaceName
+}
+
+func recipeOperatorClusterServiceVersionNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.RecipeOperator.ClusterServiceVersionName == "" {
+		return recipeOperatorClusterServiceVersionNameDefault
+	}
+
+	return ramenConfig.RecipeOperator.ClusterServiceVersionName
 }
 
 func cephFSCSIDriverNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
