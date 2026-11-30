@@ -466,6 +466,16 @@ func GetRawExtension(
 	manifests []ocmworkv1.Manifest,
 	gvk schema.GroupVersionKind,
 ) (*runtime.RawExtension, error) {
+	return GetRawExtensionByName(manifests, gvk, "")
+}
+
+// GetRawExtensionByName returns the first manifest matching gvk. When name is
+// non-empty, the object's metadata.name must also match.
+func GetRawExtensionByName(
+	manifests []ocmworkv1.Manifest,
+	gvk schema.GroupVersionKind,
+	name string,
+) (*runtime.RawExtension, error) {
 	for _, manifest := range manifests {
 		obj := &unstructured.Unstructured{}
 
@@ -475,9 +485,15 @@ func GetRawExtension(
 		}
 
 		objgvk := obj.GroupVersionKind()
-		if objgvk == gvk {
-			return &manifest.RawExtension, nil
+		if objgvk != gvk {
+			continue
 		}
+
+		if name != "" && obj.GetName() != name {
+			continue
+		}
+
+		return &manifest.RawExtension, nil
 	}
 
 	return nil, nil
