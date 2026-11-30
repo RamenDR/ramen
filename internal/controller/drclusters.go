@@ -39,6 +39,11 @@ func drClusterDeploy(drClusterInstance *drclusterInstance, ramenConfig *rmn.Rame
 			return err
 		}
 
+		objects, err = appendRecipeSubscriptionObject(drcluster, mwu, ramenConfig, objects)
+		if err != nil {
+			return err
+		}
+
 		// Deploy volsync to dr cluster
 		err = volsync.DeployVolSyncToCluster(drClusterInstance.ctx, drClusterInstance.client, drcluster.GetName(),
 			drClusterInstance.log)
@@ -60,7 +65,7 @@ func appendSubscriptionObject(
 	ramenConfig *rmn.RamenConfig,
 	objects []interface{},
 ) ([]interface{}, error) {
-	mwSub, err := SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name)
+	mwSub, err := SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name, drClusterSubscriptionName)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +86,49 @@ func appendSubscriptionObject(
 
 	return append(objects,
 		subscription(
+			drClusterSubscriptionName,
 			drClusterOperatorNamespaceNameOrDefault(ramenConfig),
 			drClusterOperatorChannelNameOrDefault(ramenConfig),
 			drClusterOperatorPackageNameOrDefault(ramenConfig),
 			drClusterOperatorCatalogSourceNameOrDefault(ramenConfig),
 			drClusterOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig),
 			drClusterOperatorClusterServiceVersionNameOrDefault(ramenConfig),
+		)), nil
+}
+
+func appendRecipeSubscriptionObject(
+	drcluster *rmn.DRCluster,
+	mwu *util.MWUtil,
+	ramenConfig *rmn.RamenConfig,
+	objects []interface{},
+) ([]interface{}, error) {
+	if !ramenConfig.RecipeOperator.DeploymentAutomationEnabled {
+		return objects, nil
+	}
+
+	mwSub, err := SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name, recipeSubscriptionName)
+	if err != nil {
+		return nil, err
+	}
+
+	if mwSub != nil {
+		if mwSub.Spec.Channel == recipeOperatorChannelNameOrDefault(ramenConfig) &&
+			mwSub.Spec.CatalogSource == recipeOperatorCatalogSourceNameOrDefault(ramenConfig) &&
+			mwSub.Spec.CatalogSourceNamespace == recipeOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig) &&
+			mwSub.Spec.Package == recipeOperatorPackageNameOrDefault(ramenConfig) {
+			return append(objects, mwSub), nil
+		}
+	}
+
+	return append(objects,
+		subscription(
+			recipeSubscriptionName,
+			recipeOperatorNamespaceNameOrDefault(ramenConfig),
+			recipeOperatorChannelNameOrDefault(ramenConfig),
+			recipeOperatorPackageNameOrDefault(ramenConfig),
+			recipeOperatorCatalogSourceNameOrDefault(ramenConfig),
+			recipeOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig),
+			recipeOperatorClusterServiceVersionNameOrDefault(ramenConfig),
 		)), nil
 }
 
@@ -162,6 +204,7 @@ func operatorGroup(namespaceName string) *operatorsv1.OperatorGroup {
 }
 
 func subscription(
+	name string,
 	namespaceName string,
 	channelName string,
 	packageName string,
@@ -172,7 +215,7 @@ func subscription(
 	return &operatorsv1alpha1.Subscription{
 		TypeMeta: metav1.TypeMeta{Kind: "Subscription", APIVersion: "operators.coreos.com/v1alpha1"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ramen-dr-cluster-subscription",
+			Name:      name,
 			Namespace: namespaceName,
 			Labels: map[string]string{
 				util.CreatedByRamenLabel: "true",
@@ -192,6 +235,7 @@ func subscription(
 func SubscriptionFromDrClusterManifestWork(
 	mwu *util.MWUtil,
 	clusterName string,
+	subscriptionName string,
 ) (*operatorsv1alpha1.Subscription, error) {
 	mw, err := mwu.GetDrClusterManifestWork(clusterName)
 	if err != nil {
@@ -208,7 +252,7 @@ func SubscriptionFromDrClusterManifestWork(
 		Kind:    "Subscription",
 	}
 
-	subRaw, err := util.GetRawExtension(mw.Spec.Workload.Manifests, gvk)
+	subRaw, err := util.GetRawExtensionByName(mw.Spec.Workload.Manifests, gvk, subscriptionName)
 	if err != nil {
 		return nil, fmt.Errorf("failed fetching subscription from cluster '%v' manifest %w", clusterName, err)
 	}
