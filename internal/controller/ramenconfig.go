@@ -30,32 +30,37 @@ import (
 )
 
 const (
-	hubName                                           = "hub"
-	drClusterName                                     = "dr-cluster"
-	operatorNamePrefix                                = "ramen-"
-	operatorNameSuffix                                = "-operator"
-	hubOperatorNameDefault                            = operatorNamePrefix + hubName + operatorNameSuffix
-	drClusterOperatorNameDefault                      = operatorNamePrefix + drClusterName + operatorNameSuffix
-	configMapNameSuffix                               = "-config"
-	HubOperatorConfigMapName                          = hubOperatorNameDefault + configMapNameSuffix
-	DrClusterOperatorConfigMapName                    = drClusterOperatorNameDefault + configMapNameSuffix
-	leaderElectionResourceNameSuffix                  = ".ramendr.openshift.io"
-	HubLeaderElectionResourceName                     = hubName + leaderElectionResourceNameSuffix
-	drClusterLeaderElectionResourceName               = drClusterName + leaderElectionResourceNameSuffix
-	ConfigMapRamenConfigKeyName                       = "ramen_manager_config.yaml"
-	drClusterOperatorPackageNameDefault               = drClusterOperatorNameDefault
-	drClusterOperatorChannelNameDefault               = "alpha"
-	drClusterOperatorCatalogSourceNameDefault         = "ramen-catalog"
-	drClusterOperatorClusterServiceVersionNameDefault = drClusterOperatorPackageNameDefault + ".v0.0.1"
-	DefaultCephFSCSIDriverName                        = "openshift-storage.cephfs.csi.ceph.com"
-	VeleroNamespaceNameDefault                        = "velero"
-	veleroNamespaceNameDefaultOCP                     = "openshift-adp"
-	DefaultVolSyncCopyMethod                          = "Snapshot"
-	DefaultAppliedManifestWorkEvictionGracePeriod     = "24h"
-	defaultMaxConcurrentReconciles                    = 50
-	openshiftOperatorsNamespace                       = "openshift-operators"
-	openshiftDRSystemNamespace                        = "openshift-dr-system"
-	openshiftDROpsNamespace                           = "openshift-dr-ops"
+	hubName                                            = "hub"
+	drClusterName                                      = "dr-cluster"
+	operatorNamePrefix                                 = "ramen-"
+	operatorNameSuffix                                 = "-operator"
+	hubOperatorNameDefault                             = operatorNamePrefix + hubName + operatorNameSuffix
+	drClusterOperatorNameDefault                       = operatorNamePrefix + drClusterName + operatorNameSuffix
+	configMapNameSuffix                                = "-config"
+	HubOperatorConfigMapName                           = hubOperatorNameDefault + configMapNameSuffix
+	DrClusterOperatorConfigMapName                     = drClusterOperatorNameDefault + configMapNameSuffix
+	leaderElectionResourceNameSuffix                   = ".ramendr.openshift.io"
+	HubLeaderElectionResourceName                      = hubName + leaderElectionResourceNameSuffix
+	drClusterLeaderElectionResourceName                = drClusterName + leaderElectionResourceNameSuffix
+	ConfigMapRamenConfigKeyName                        = "ramen_manager_config.yaml"
+	drClusterOperatorPackageNameDefault                = drClusterOperatorNameDefault
+	drClusterOperatorChannelNameDefault                = "alpha"
+	drClusterOperatorCatalogSourceNameDefault          = "ramen-catalog"
+	drClusterOperatorClusterServiceVersionNameDefault  = drClusterOperatorPackageNameDefault + ".v0.0.1"
+	recipeSubscriptionPackageNameDefault               = "recipe"
+	recipeSubscriptionChannelNameDefault               = "alpha"
+	recipeSubscriptionClusterServiceVersionNameDefault = recipeSubscriptionPackageNameDefault + ".v0.0.1"
+	recipeSubscriptionName                             = "recipe-subscription"
+	drClusterSubscriptionName                          = "ramen-dr-cluster-subscription"
+	DefaultCephFSCSIDriverName                         = "openshift-storage.cephfs.csi.ceph.com"
+	VeleroNamespaceNameDefault                         = "velero"
+	veleroNamespaceNameDefaultOCP                      = "openshift-adp"
+	DefaultVolSyncCopyMethod                           = "Snapshot"
+	DefaultAppliedManifestWorkEvictionGracePeriod      = "24h"
+	defaultMaxConcurrentReconciles                     = 50
+	openshiftOperatorsNamespace                        = "openshift-operators"
+	openshiftDRSystemNamespace                         = "openshift-dr-system"
+	openshiftDROpsNamespace                            = "openshift-dr-ops"
 )
 
 // FIXME
@@ -104,6 +109,7 @@ func DefaultRamenConfig(controllerType ramendrv1alpha1.ControllerType) *ramendrv
 
 	cfg.DrClusterOperator.DeploymentAutomationEnabled = true
 	cfg.DrClusterOperator.S3SecretDistributionEnabled = true
+	cfg.DrClusterOperator.RecipeSubscription.Enabled = true
 
 	cfg.KubeObjectProtection.VeleroNamespaceName = VeleroNamespaceNameDefault
 	cfg.VolSync.DestinationCopyMethod = "Direct"
@@ -550,6 +556,21 @@ func applyDrClusterOperatorFromSubscription(
 	dco.ClusterServiceVersionName = strings.Replace(csvName, hubSubstring, drClusterReplacement, 1)
 }
 
+// applyRecipeSubscriptionFromSubscription copies channel and catalog settings from
+// the hub operator Subscription onto RecipeSubscription. Package and CSV stay at
+// Recipe defaults unless already set on the config.
+func applyRecipeSubscriptionFromSubscription(
+	sub *operatorsv1alpha1.Subscription,
+	cfg *ramendrv1alpha1.RamenConfig,
+) {
+	spec := sub.Spec
+	ro := &cfg.DrClusterOperator.RecipeSubscription
+
+	ro.ChannelName = spec.Channel
+	ro.CatalogSourceName = spec.CatalogSource
+	ro.CatalogSourceNamespaceName = spec.CatalogSourceNamespace
+}
+
 func updateDrClusterOperatorFromSubscription(ctx context.Context, apiReader client.Reader,
 	cfg *ramendrv1alpha1.RamenConfig,
 	log logr.Logger,
@@ -565,6 +586,7 @@ func updateDrClusterOperatorFromSubscription(ctx context.Context, apiReader clie
 	}
 
 	applyDrClusterOperatorFromSubscription(sub, cfg)
+	applyRecipeSubscriptionFromSubscription(sub, cfg)
 
 	if sub.Namespace == openshiftOperatorsNamespace {
 		cfg.DrClusterOperator.NamespaceName = openshiftDRSystemNamespace
@@ -638,6 +660,54 @@ func drClusterOperatorClusterServiceVersionNameOrDefault(ramenConfig *ramendrv1a
 	}
 
 	return ramenConfig.DrClusterOperator.ClusterServiceVersionName
+}
+
+func recipeSubscriptionChannelNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.DrClusterOperator.RecipeSubscription.ChannelName == "" {
+		return recipeSubscriptionChannelNameDefault
+	}
+
+	return ramenConfig.DrClusterOperator.RecipeSubscription.ChannelName
+}
+
+func recipeSubscriptionPackageNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.DrClusterOperator.RecipeSubscription.PackageName == "" {
+		return recipeSubscriptionPackageNameDefault
+	}
+
+	return ramenConfig.DrClusterOperator.RecipeSubscription.PackageName
+}
+
+func recipeSubscriptionNamespaceNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.DrClusterOperator.RecipeSubscription.NamespaceName == "" {
+		return drClusterOperatorNamespaceNameOrDefault(ramenConfig)
+	}
+
+	return ramenConfig.DrClusterOperator.RecipeSubscription.NamespaceName
+}
+
+func recipeSubscriptionCatalogSourceNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.DrClusterOperator.RecipeSubscription.CatalogSourceName == "" {
+		return drClusterOperatorCatalogSourceNameOrDefault(ramenConfig)
+	}
+
+	return ramenConfig.DrClusterOperator.RecipeSubscription.CatalogSourceName
+}
+
+func recipeSubscriptionCatalogSourceNamespaceNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.DrClusterOperator.RecipeSubscription.CatalogSourceNamespaceName == "" {
+		return drClusterOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig)
+	}
+
+	return ramenConfig.DrClusterOperator.RecipeSubscription.CatalogSourceNamespaceName
+}
+
+func recipeSubscriptionClusterServiceVersionNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
+	if ramenConfig.DrClusterOperator.RecipeSubscription.ClusterServiceVersionName == "" {
+		return recipeSubscriptionClusterServiceVersionNameDefault
+	}
+
+	return ramenConfig.DrClusterOperator.RecipeSubscription.ClusterServiceVersionName
 }
 
 func cephFSCSIDriverNameOrDefault(ramenConfig *ramendrv1alpha1.RamenConfig) string {
