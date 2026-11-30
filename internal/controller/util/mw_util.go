@@ -645,6 +645,31 @@ var (
 	}
 )
 
+// CreateOrUpdateManifestWorkWithDeleteOption creates or updates a ManifestWork
+// with the given manifests, delete option (may be nil), and optional
+// ManifestConfigs (may be nil).
+func (mwu *MWUtil) CreateOrUpdateManifestWorkWithDeleteOption(
+	name, managedClusterNamespace string,
+	manifests []ocmworkv1.Manifest,
+	deleteOption *ocmworkv1.DeleteOption,
+	annotations map[string]string,
+	manifestConfigs []ocmworkv1.ManifestConfigOption,
+) error {
+	mw := mwu.newManifestWork(
+		name,
+		managedClusterNamespace,
+		map[string]string{CreatedByRamenLabel: "true"},
+		manifests,
+		annotations,
+	)
+	mw.Spec.DeleteOption = deleteOption
+	mw.Spec.ManifestConfigs = manifestConfigs
+
+	_, err := mwu.createOrUpdateManifestWork(mw, managedClusterNamespace)
+
+	return err
+}
+
 func (mwu *MWUtil) GenerateManifest(obj interface{}) (*ocmworkv1.Manifest, error) {
 	objJSON, err := json.Marshal(obj)
 	if err != nil {
@@ -745,7 +770,7 @@ func (mwu *MWUtil) DeleteNamespaceManifestWork(mwName string, clusterName string
 	}
 
 	if mw.Spec.DeleteOption == nil {
-		if err := mwu.ensureOrphanDeleteOption(mwName, clusterName); err != nil {
+		if err := mwu.EnsureOrphanDeleteOption(mwName, clusterName); err != nil {
 			if k8serrors.IsNotFound(err) {
 				// The MW was deleted without the orphan delete option, so the managed
 				// resource (user namespace) may have been deleted on the managed cluster.
@@ -770,7 +795,7 @@ func (mwu *MWUtil) DeleteNamespaceManifestWork(mwName string, clusterName string
 
 // ensureOrphanDeleteOption sets the orphan delete option on a ManifestWork.  This is typically not needed since
 // CreateOrUpdateNamespaceManifestWork always sets the delete option, but is needed for MWs created by older versions.
-func (mwu *MWUtil) ensureOrphanDeleteOption(mwName string, clusterName string) error {
+func (mwu *MWUtil) EnsureOrphanDeleteOption(mwName string, clusterName string) error {
 	mw := &ocmworkv1.ManifestWork{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      mwName,
