@@ -140,6 +140,33 @@ type RamenConfig struct {
 		// Enable s3 secret distribution and management across dr-clusters
 		S3SecretDistributionEnabled bool `json:"s3SecretDistributionEnabled,omitempty"`
 
+		// recipe operator (Recipe CRD) Subscription deployment automation. Only takes
+		// effect when DeploymentAutomationEnabled is also true, since the Recipe
+		// Subscription relies on the same dr-cluster namespace and OperatorGroup that
+		// dr-cluster operator automation provisions.
+		RecipeSubscription struct {
+			// recipe Subscription deployment automation enabled
+			Enabled bool `json:"enabled,omitempty"`
+
+			// channel name
+			ChannelName string `json:"channelName,omitempty"`
+
+			// package name
+			PackageName string `json:"packageName,omitempty"`
+
+			// namespace name
+			NamespaceName string `json:"namespaceName,omitempty"`
+
+			// catalog source name
+			CatalogSourceName string `json:"catalogSourceName,omitempty"`
+
+			// catalog source namespace name
+			CatalogSourceNamespaceName string `json:"catalogSourceNamespaceName,omitempty"`
+
+			// cluster service version name
+			ClusterServiceVersionName string `json:"clusterServiceVersionName,omitempty"`
+		} `json:"recipeSubscription,omitempty"`
+
 		// channel name
 		ChannelName string `json:"channelName,omitempty"`
 
