@@ -159,6 +159,30 @@ type RamenConfig struct {
 		ClusterServiceVersionName string `json:"clusterServiceVersionName,omitempty"`
 	} `json:"drClusterOperator,omitempty"`
 
+	// recipe operator (Recipe CRD) deployment automation configuration
+	RecipeOperator struct {
+		// recipe operator deployment automation enabled
+		DeploymentAutomationEnabled bool `json:"deploymentAutomationEnabled,omitempty"`
+
+		// channel name
+		ChannelName string `json:"channelName,omitempty"`
+
+		// package name
+		PackageName string `json:"packageName,omitempty"`
+
+		// namespace name
+		NamespaceName string `json:"namespaceName,omitempty"`
+
+		// catalog source name
+		CatalogSourceName string `json:"catalogSourceName,omitempty"`
+
+		// catalog source namespace name
+		CatalogSourceNamespaceName string `json:"catalogSourceNamespaceName,omitempty"`
+
+		// cluster service version name
+		ClusterServiceVersionName string `json:"clusterServiceVersionName,omitempty"`
+	} `json:"recipeOperator,omitempty"`
+
 	// VolSync configuration
 	VolSync struct {
 		// Disabled is used to disable VolSync usage in Ramen. Defaults to false.
