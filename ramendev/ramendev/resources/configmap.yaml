@@ -16,6 +16,8 @@ data:
     drClusterOperator:
       deploymentAutomationEnabled: $auto_deploy
       s3SecretDistributionEnabled: true
+    recipeOperator:
+      deploymentAutomationEnabled: $auto_deploy
     kubeObjectProtection:
       veleroNamespaceName: velero
     volSync:
