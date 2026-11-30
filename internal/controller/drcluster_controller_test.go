@@ -216,7 +216,7 @@ func inspectClusterManifestSubscriptionCSV(match bool, value string, drcluster *
 		TargetNamespace: "",
 	}
 
-	sub, err := controllers.SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name)
+	sub, err := controllers.SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name, "ramen-dr-cluster-subscription")
 	Expect(err).Should(BeNil())
 	Expect(sub).ShouldNot(BeNil())
 
@@ -943,6 +943,7 @@ var _ = Describe("DRClusterController", func() {
 
 				ramenConfig.DrClusterOperator.DeploymentAutomationEnabled = false
 				ramenConfig.DrClusterOperator.S3SecretDistributionEnabled = false
+				ramenConfig.RecipeOperator.DeploymentAutomationEnabled = false
 
 				configMapUpdate()
 				drclusterConditionExpectConsistently(
@@ -959,6 +960,7 @@ var _ = Describe("DRClusterController", func() {
 
 				ramenConfig.DrClusterOperator.DeploymentAutomationEnabled = true
 				ramenConfig.DrClusterOperator.S3SecretDistributionEnabled = true
+				ramenConfig.RecipeOperator.DeploymentAutomationEnabled = true
 
 				configMapUpdate()
 				drclusterConditionExpectConsistently(

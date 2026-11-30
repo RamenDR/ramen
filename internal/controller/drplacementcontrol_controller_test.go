@@ -1084,7 +1084,9 @@ func verifyVRGManifestWorkCreatedAsPrimary(namespace, managedCluster string) {
 		return err == nil
 	}, timeout, interval).Should(BeTrue())
 
-	Expect(len(createdVRGRolesManifest.Spec.Workload.Manifests)).To(Equal(10))
+	// 5 cluster roles + ns + olm ClusterRole + OperatorGroup + ConfigMap +
+	// ramen-dr-cluster Subscription + recipe Subscription
+	Expect(len(createdVRGRolesManifest.Spec.Workload.Manifests)).To(Equal(11))
 
 	vrgClusterRoleManifest := createdVRGRolesManifest.Spec.Workload.Manifests[0]
 	Expect(vrgClusterRoleManifest).ToNot(BeNil())
