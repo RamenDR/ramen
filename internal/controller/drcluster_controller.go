@@ -417,15 +417,20 @@ func (r DRClusterReconciler) processCreateOrUpdate(u *drclusterInstance) (ctrl.R
 		return ctrl.Result{}, fmt.Errorf("finalizer add update: %w", u.validatedSetFalseAndUpdate("FinalizerAddFailed", err))
 	}
 
-	if err := drClusterDeploy(u, ramenConfig); err != nil {
-		return ctrl.Result{}, fmt.Errorf("drclusters deploy: %w", u.validatedSetFalseAndUpdate("DrClustersDeployFailed", err))
-	}
+	// Run deploy before fencing; delay returning a deploy error so fencing still
+	// proceeds when the cluster is unreachable (e.g. Recipe Subscription MCV).
+	deployErr := drClusterDeploy(u, ramenConfig)
 
 	drclusterMetrics := createDRClusterMetricsInstance(u.object)
 
 	requeue, err = u.clusterFenceHandle()
 	if err != nil {
 		u.log.Info("Error during processing fencing", "error", err)
+	}
+
+	if deployErr != nil {
+		return ctrl.Result{}, fmt.Errorf("drclusters deploy: %w",
+			u.validatedSetFalseAndUpdate("DrClustersDeployFailed", deployErr))
 	}
 
 	if reason, err := validateS3Profile(u.ctx, r.APIReader, r.ObjectStoreGetter, u.object, u.namespacedName.String(),

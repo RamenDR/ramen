@@ -311,6 +311,21 @@ func copyDrClusterOperatorSubscriptionFields(dst, src *ramendrv1alpha1.RamenConf
 	d.ClusterServiceVersionName = s.ClusterServiceVersionName
 }
 
+// copyRecipeOperatorSubscriptionFields re-applies hub Subscription overlay fields
+// for RecipeOperator after user YAML merge (channel and catalog only).
+func copyRecipeOperatorSubscriptionFields(dst, src *ramendrv1alpha1.RamenConfig) {
+	if ControllerType != ramendrv1alpha1.DRHubType || dst == nil || src == nil {
+		return
+	}
+
+	s := src.RecipeOperator
+	d := &dst.RecipeOperator
+
+	d.ChannelName = s.ChannelName
+	d.CatalogSourceName = s.CatalogSourceName
+	d.CatalogSourceNamespaceName = s.CatalogSourceNamespaceName
+}
+
 func CreateOrUpdateConfigMap(
 	ctx context.Context,
 	c client.Client,
@@ -353,6 +368,7 @@ func CreateOrUpdateConfigMap(
 	}
 
 	copyDrClusterOperatorSubscriptionFields(&merged, defaultRamenConfig)
+	copyRecipeOperatorSubscriptionFields(&merged, defaultRamenConfig)
 
 	return configMapUpdate(ctx, c, configMap, &merged, log)
 }
