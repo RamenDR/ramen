@@ -7,14 +7,18 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ocmworkv1 "open-cluster-management.io/api/work/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -348,6 +352,74 @@ var _ = Describe("DeleteNamespaceManifestWork", Ordered, func() {
 		Expect(mw.Spec.DeleteOption).To(Equal(&ocmworkv1.DeleteOption{
 			PropagationPolicy: ocmworkv1.DeletePropagationPolicyTypeOrphan,
 		}))
+	})
+})
+
+var _ = Describe("GetRawExtensionByName", func() {
+	subscriptionGVK := schema.GroupVersionKind{
+		Group:   operatorsv1alpha1.GroupName,
+		Version: operatorsv1alpha1.GroupVersion,
+		Kind:    "Subscription",
+	}
+
+	rawSubscription := func(name, packageName string) runtime.RawExtension {
+		sub := &operatorsv1alpha1.Subscription{
+			TypeMeta: metav1.TypeMeta{
+				Kind:       "Subscription",
+				APIVersion: "operators.coreos.com/v1alpha1",
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: "ramen-system",
+			},
+			Spec: &operatorsv1alpha1.SubscriptionSpec{
+				Package: packageName,
+			},
+		}
+
+		raw, err := json.Marshal(sub)
+		Expect(err).NotTo(HaveOccurred())
+
+		return runtime.RawExtension{Raw: raw}
+	}
+
+	Context("ManifestWork with two Subscriptions", func() {
+		var manifests []ocmworkv1.Manifest
+
+		BeforeEach(func() {
+			manifests = []ocmworkv1.Manifest{
+				{RawExtension: rawSubscription("ramen-dr-cluster-subscription", "ramen-dr-cluster-operator")},
+				{RawExtension: rawSubscription("recipe-subscription", "recipe")},
+			}
+		})
+
+		It("returns the first Subscription when name is empty", func() {
+			raw, err := rmnutil.GetRawExtensionByName(manifests, subscriptionGVK, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(raw).NotTo(BeNil())
+
+			got := &operatorsv1alpha1.Subscription{}
+			Expect(json.Unmarshal(raw.Raw, got)).To(Succeed())
+			Expect(got.Name).To(Equal("ramen-dr-cluster-subscription"))
+			Expect(got.Spec.Package).To(Equal("ramen-dr-cluster-operator"))
+		})
+
+		It("returns the Recipe Subscription by name", func() {
+			raw, err := rmnutil.GetRawExtensionByName(manifests, subscriptionGVK, "recipe-subscription")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(raw).NotTo(BeNil())
+
+			got := &operatorsv1alpha1.Subscription{}
+			Expect(json.Unmarshal(raw.Raw, got)).To(Succeed())
+			Expect(got.Name).To(Equal("recipe-subscription"))
+			Expect(got.Spec.Package).To(Equal("recipe"))
+		})
+
+		It("returns nil when the Subscription name is missing", func() {
+			raw, err := rmnutil.GetRawExtensionByName(manifests, subscriptionGVK, "missing-subscription")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(raw).To(BeNil())
+		})
 	})
 })
 
