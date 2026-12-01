@@ -646,6 +646,7 @@ func (v *VRGInstance) preparePVCForVRDeletion(pvc *corev1.PersistentVolumeClaim,
 	delete(pvc.Annotations, pvcVRAnnotationArchivedKey)
 
 	delete(pvc.Labels, rmnutil.ConsistencyGroupLabel)
+	delete(pvc.Labels, vgrOwnerLabel)
 
 	log1 := log.WithValues("owner removed", ownerRemoved, "finalizer removed", finalizerRemoved)
 

@@ -625,6 +625,9 @@ const (
 	// VolumeGroupReplicationClass label
 	GroupReplicationIDLabel = "ramendr.openshift.io/groupreplicationid"
 
+	// PVC label, set on PVCs protected by a VolumeGroupReplication. The value is the VGR name
+	vgrOwnerLabel = "volumegroupreplication-owner"
+
 	// VolumeGroupReplicationClass global label
 	GlobalReplicationLabel = "ramendr.openshift.io/global"
 
