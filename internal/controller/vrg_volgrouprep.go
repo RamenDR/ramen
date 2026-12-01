@@ -751,7 +751,7 @@ func (v *VRGInstance) labelPVCsWithVGROwner(pvcs []*corev1.PersistentVolumeClaim
 		pvc := pvcs[idx]
 
 		err := rmnutil.NewResourceUpdater(pvc).
-			AddLabel("volumegroupreplication-owner", vgrName).
+			AddLabel(vgrOwnerLabel, vgrName).
 			Update(v.ctx, v.reconciler.Client)
 		if err != nil {
 			return fmt.Errorf("failed to update PVC labels: %w", err)
