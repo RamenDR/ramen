@@ -15,6 +15,7 @@ import (
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	configv1alpha1 "k8s.io/component-base/config/v1alpha1"
@@ -305,6 +306,27 @@ func copyDrClusterOperatorSubscriptionFields(dst, src *ramendrv1alpha1.RamenConf
 	d.ClusterServiceVersionName = s.ClusterServiceVersionName
 }
 
+func drClusterOperatorFieldsEmpty(cfg *ramendrv1alpha1.RamenConfig) bool {
+	dco := cfg.DrClusterOperator
+
+	return dco.ChannelName == "" &&
+		dco.PackageName == "" &&
+		dco.NamespaceName == "" &&
+		dco.CatalogSourceName == "" &&
+		dco.CatalogSourceNamespaceName == "" &&
+		dco.ClusterServiceVersionName == ""
+}
+
+func applyDrClusterOperatorDefaults(cfg *ramendrv1alpha1.RamenConfig) {
+	dco := &cfg.DrClusterOperator
+	dco.ChannelName = drClusterOperatorChannelNameOrDefault(cfg)
+	dco.PackageName = drClusterOperatorPackageNameOrDefault(cfg)
+	dco.NamespaceName = drClusterOperatorNamespaceNameOrDefault(cfg)
+	dco.CatalogSourceName = drClusterOperatorCatalogSourceNameOrDefault(cfg)
+	dco.CatalogSourceNamespaceName = drClusterOperatorCatalogSourceNamespaceNameOrDefault(cfg)
+	dco.ClusterServiceVersionName = drClusterOperatorClusterServiceVersionNameOrDefault(cfg)
+}
+
 func CreateOrUpdateConfigMap(
 	ctx context.Context,
 	c client.Client,
@@ -324,16 +346,33 @@ func CreateOrUpdateConfigMap(
 		Name:      configMapName,
 	}
 
-	updateDrClusterOperatorFromSubscription(ctx, r, defaultRamenConfig, log)
+	subscriptionFound, lookupErr := updateDrClusterOperatorFromSubscription(ctx, r, defaultRamenConfig)
 
 	if err := r.Get(ctx, key, configMap); err != nil {
 		if !k8serrors.IsNotFound(err) {
 			return nil, err
 		}
 
+		if err := resolveDrClusterOperatorFields(defaultRamenConfig, defaultRamenConfig,
+			subscriptionFound, lookupErr, key, log); err != nil {
+			return nil, err
+		}
+
 		return configMapCreate(ctx, c, key.Name, defaultRamenConfig, log)
 	}
 
+	return updateExistingConfigMap(ctx, c, configMap, defaultRamenConfig, subscriptionFound, lookupErr, log)
+}
+
+func updateExistingConfigMap(
+	ctx context.Context,
+	c client.Client,
+	configMap *corev1.ConfigMap,
+	defaultRamenConfig *ramendrv1alpha1.RamenConfig,
+	subscriptionFound bool,
+	lookupErr error,
+	log logr.Logger,
+) (*ramendrv1alpha1.RamenConfig, error) {
 	defaultYAML, err := yaml.Marshal(defaultRamenConfig)
 	if err != nil {
 		return nil, err
@@ -346,9 +385,45 @@ func CreateOrUpdateConfigMap(
 		return nil, err
 	}
 
-	copyDrClusterOperatorSubscriptionFields(&merged, defaultRamenConfig)
+	key := client.ObjectKeyFromObject(configMap)
+
+	err = resolveDrClusterOperatorFields(&merged, defaultRamenConfig, subscriptionFound, lookupErr, key, log)
+	if err != nil {
+		return nil, err
+	}
 
 	return configMapUpdate(ctx, c, configMap, &merged, log)
+}
+
+// resolveDrClusterOperatorFields decides what the hub stores for the dr-cluster
+// operator. Managed clusters install from it, so an unreadable Subscription
+// means keeping the stored values, never guessing the defaults.
+func resolveDrClusterOperatorFields(
+	desired, fromSubscription *ramendrv1alpha1.RamenConfig,
+	subscriptionFound bool,
+	lookupErr error,
+	key types.NamespacedName,
+	log logr.Logger,
+) error {
+	if ControllerType != ramendrv1alpha1.DRHubType {
+		return nil
+	}
+
+	switch {
+	case subscriptionFound:
+		copyDrClusterOperatorSubscriptionFields(desired, fromSubscription)
+	case lookupErr != nil && drClusterOperatorFieldsEmpty(desired):
+		return lookupErr
+	case lookupErr != nil:
+		log.Error(lookupErr, "subscription lookup failed; preserving existing drClusterOperator config",
+			"namespace", key.Namespace, "name", key.Name)
+	default:
+		log.Info("no hub subscription; keeping drClusterOperator config, filling blanks with defaults",
+			"namespace", key.Namespace, "name", key.Name)
+		applyDrClusterOperatorDefaults(desired)
+	}
+
+	return nil
 }
 
 func configMapCreate(
@@ -491,28 +566,30 @@ func RamenOperatorNamespace() string {
 }
 
 func findHubOperatorSubscription(ctx context.Context, apiReader client.Reader,
-	log logr.Logger,
-) *operatorsv1alpha1.Subscription {
+) (*operatorsv1alpha1.Subscription, error) {
 	const hubOperatorSuffix = "-hub-operator"
 
 	ns := RamenOperatorNamespace()
 
 	subList := &operatorsv1alpha1.SubscriptionList{}
 	if err := apiReader.List(ctx, subList, client.InNamespace(ns)); err != nil {
-		log.Info("list operators.coreos.com subscriptions; continuing without hub subscription",
-			"namespace", ns, "error", err)
+		// The Subscription CRD is absent when OLM is not installed. That is a
+		// valid deployment, not a failed lookup.
+		if meta.IsNoMatchError(err) {
+			return nil, nil
+		}
 
-		return nil
+		return nil, fmt.Errorf("list operators.coreos.com subscriptions in namespace %s: %w", ns, err)
 	}
 
 	for i := range subList.Items {
 		sub := &subList.Items[i]
 		if sub.Spec != nil && strings.HasSuffix(sub.Spec.Package, hubOperatorSuffix) {
-			return sub
+			return sub, nil
 		}
 	}
 
-	return nil
+	return nil, nil
 }
 
 func applyDrClusterOperatorFromSubscription(
@@ -552,16 +629,18 @@ func applyDrClusterOperatorFromSubscription(
 
 func updateDrClusterOperatorFromSubscription(ctx context.Context, apiReader client.Reader,
 	cfg *ramendrv1alpha1.RamenConfig,
-	log logr.Logger,
-) {
+) (bool, error) {
 	if ControllerType != ramendrv1alpha1.DRHubType || cfg == nil {
-		return
+		return false, nil
 	}
 
-	sub := findHubOperatorSubscription(ctx, apiReader, log)
+	sub, err := findHubOperatorSubscription(ctx, apiReader)
+	if err != nil {
+		return false, err
+	}
 
 	if sub == nil || sub.Spec == nil {
-		return
+		return false, nil
 	}
 
 	applyDrClusterOperatorFromSubscription(sub, cfg)
@@ -571,6 +650,8 @@ func updateDrClusterOperatorFromSubscription(ctx context.Context, apiReader clie
 		cfg.KubeObjectProtection.VeleroNamespaceName = veleroNamespaceNameDefaultOCP
 		cfg.RamenOpsNamespace = openshiftDROpsNamespace
 	}
+
+	return true, nil
 }
 
 func RamenOperandsNamespace(config ramendrv1alpha1.RamenConfig) string {
