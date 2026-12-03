@@ -66,7 +66,14 @@ def make_nocloud_img(tmp_dir, out):
         f.write("#!/bin/sh\n")
     os.chmod(user_data, 0o700)
 
-    cmd = ["cloud-localds", out, user_data, meta_data]
+    cmd = [
+        "xorrisofs",
+        "-volid", "cidata",
+        "-joliet",
+        "-rational-rock",
+        "-output", out,
+        user_data, meta_data,
+    ]
     logging.debug("Running %s", cmd)
     subprocess.run(cmd, check=True)
 
