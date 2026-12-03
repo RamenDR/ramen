@@ -94,9 +94,16 @@ def unpack_rootfs(boot_img, nocloud_img):
         "-serial",
         "stdio",
     ]
-    logging.debug("Staring process %s", cmd)
+    # Search Rocky's /usr/libexec last. Avoid a leading colon when PATH is
+    # empty or unset, since that would search the current directory first.
+    env = os.environ.copy()
+    path = env.get("PATH")
+    env["PATH"] = f"{path}:/usr/libexec" if path else "/usr/libexec"
+
+    logging.debug("Starting process %s", cmd)
     p = subprocess.Popen(
         cmd,
+        env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
