@@ -40,8 +40,8 @@ vm: $(disk) nocloud.iso
 		-drive file=test.qcow2,format=qcow2,if=virtio \
 		-drive file=nocloud.iso,format=raw,if=virtio
 
-nocloud.iso:
-	cloud-localds $@ user-data meta-data
+nocloud.iso: user-data meta-data
+	xorrisofs -volid cidata -joliet -rational-rock -output $@ $^
 
 clean:
 	podman image rm -f $(container)
