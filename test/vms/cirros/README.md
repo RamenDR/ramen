@@ -6,15 +6,15 @@ integration.
 
 ## Requirements
 
-For Fedora install these packages:
+For Fedora, RHEL, or Rocky 10 run:
 
 ```
 sudo dnf install \
-    cloud-utils \
     guestfs-tools \
     podman \
-    qemu \
+    qemu-kvm \
     qemu-img \
+    xorriso
 ```
 
 ## Configuration
