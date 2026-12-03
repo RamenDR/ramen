@@ -19,11 +19,13 @@ profiles:
     disk_size: "100g"
     workers:
       - addons:
-          - name: external-snapshotter
           - name: rook-operator
           - name: rook-cluster
           - name: rook-toolbox
           - name: rook-pool
           - name: cdi
       - addons:
+          - name: csi-addons
+      - addons:
+          - name: external-snapshotter
           - name: kubevirt
