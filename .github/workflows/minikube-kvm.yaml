@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: The RamenDR authors
+# SPDX-License-Identifier: Apache-2.0
+
+---
+name: Minikube KVM smoke test
+
+on:
+  pull_request:
+
+# The probe does not check out the repository or need tokens or secrets.
+permissions: {}
+
+jobs:
+  kvm2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        # Run the step script as the runner user with the libvirt group active.
+        shell: sg libvirt -c "exec bash -e -o pipefail '{0}'"
+    steps:
+      - name: Check runner for KVM
+        shell: bash
+        run: |
+          uname -a
+          lscpu
+          test "$(uname -m)" = x86_64
+          if ! test -c /dev/kvm; then
+            echo '::error::Runner has no /dev/kvm; not falling back to emulation'
+            exit 1
+          fi
+          ls -l /dev/kvm
+
+      - name: Set up libvirt
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 libvirt-daemon-system libvirt-clients
+          sudo systemctl start libvirtd
+          sudo usermod -aG libvirt,kvm "$(id -un)"
+          # Use the new group without starting a new login session.
+          sg kvm -c 'test -r /dev/kvm && test -w /dev/kvm'
+
+      - name: Install Minikube
+        id: setup
+        shell: bash
+        env:
+          MINIKUBE_VERSION: v1.39.0
+          MINIKUBE_SHA256: b738496da01be06bbaf80c688f57ce25acd3849fbb518155f3a88e03ef555aa4
+        run: |
+          cd "$RUNNER_TEMP"
+          url="https://github.com/kubernetes/minikube/releases/download/$MINIKUBE_VERSION"
+          curl -fsSLO --retry 3 "$url/minikube-linux-amd64"
+          echo "$MINIKUBE_SHA256  minikube-linux-amd64" | sha256sum -c -
+          sudo install minikube-linux-amd64 /usr/local/bin/minikube
+
+      - name: Boot a Kubernetes node using kvm2
+        run: |
+          minikube start --driver=kvm2 --cpus=2 --memory=3072
+          minikube kubectl -- wait --for=condition=Ready node/minikube --timeout=120s
+          minikube kubectl -- get nodes -o wide
+
+      - name: Verify that the running guest uses KVM, not TCG
+        run: |
+          virsh -c qemu:///system list
+          virsh -c qemu:///system dumpxml minikube | python3 -c '
+          import sys, xml.etree.ElementTree as ET
+          domain = ET.parse(sys.stdin).getroot()
+          print("libvirt domain:", domain.attrib)
+          if domain.get("type") != "kvm" or domain.get("id") is None:
+              sys.exit("Expected an active KVM domain")
+          '
+          # Diagnostic only: another VM inside this node is a separate test.
+          minikube ssh -- 'ls -l /dev/kvm || echo No /dev/kvm inside the node'
+
+      - name: Collect diagnostics on failure
+        if: failure() && steps.setup.outcome == 'success'
+        run: |
+          virsh -c qemu:///system list --all || true
+          sudo journalctl -u libvirtd --no-pager -n 100 || true
+          if command -v minikube >/dev/null; then
+            minikube logs --problems || true
+          fi
+
+      - name: Delete the test VM
+        if: always() && steps.setup.outcome == 'success'
+        run: minikube delete
