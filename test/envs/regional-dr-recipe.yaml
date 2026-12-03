@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: The RamenDR authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Environment for testing Regional-DR with Recipe CRD installed via the
+# hub operator's DRCluster ManifestWork Subscription (package "recipe"),
+# not the drenv recipe addon. Use with ramendev deploy + ramendev config.
+# Keep OLM on hub and managed clusters (required for Subscriptions); omit
+# the recipe addon so the CRD is not pre-installed.
+---
+name: "rdr-olm-recipe"
+
+ramen:
+  hub: hub
+  clusters: [dr1, dr2]
+  topology: regional-dr
+  features:
+    volsync: true
+
+templates:
+  - name: "dr-cluster"
+    driver: "$vm"
+    container_runtime: containerd
+    containerd:
+      plugins:
+        io.containerd.cri.v1.runtime:
+          device_ownership_from_security_context: true
+    network: "$network"
+    cpus: 4
+    memory: "8g"
+    extra_disks: 1
+    disk_size: "50g"
+    workers:
+      - addons:
+          - name: rook-operator
+          - name: rook-cluster
+          - name: rook-toolbox
+          - name: rook-pool
+          - name: rook-cephfs
+      - addons:
+          - name: csi-addons
+          - name: ocm-cluster
+            args: ["$name", "hub"]
+      - addons:
+          - name: external-snapshotter
+          - name: minio
+          - name: velero
+          - name: olm
+  - name: "hub-cluster"
+    driver: "$vm"
+    container_runtime: containerd
+    network: "$network"
+    cpus: 2
+    memory: "6g"
+    workers:
+      - addons:
+          - name: ocm-hub
+          - name: ocm-controller
+          - name: olm
+      - addons:
+          - name: submariner
+            args: ["hub", "dr1", "dr2"]
+          - name: argocd
+            args: ["hub", "dr1", "dr2"]
+
+profiles:
+  - name: "dr1"
+    template: "dr-cluster"
+  - name: "dr2"
+    template: "dr-cluster"
+  - name: "hub"
+    template: "hub-cluster"
+
+workers:
+  - addons:
+      - name: rbd-mirror
+        args: ["dr1", "dr2"]
+  - addons:
+      - name: volsync
+        args: ["dr1", "dr2"]

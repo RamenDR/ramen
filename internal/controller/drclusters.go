@@ -11,13 +11,23 @@ import (
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	ocmworkv1 "open-cluster-management.io/api/work/v1"
 
 	rmn "github.com/ramendr/ramen/api/v1alpha1"
 	"github.com/ramendr/ramen/internal/controller/util"
 	"github.com/ramendr/ramen/internal/controller/volsync"
+)
+
+const (
+	externalSubscriptionNamespace = "openshift-storage"
+	externalRecipeCleanupMWName   = "recipe-subscription-openshift-storage"
+	recipeCRDName                 = "recipes.ramendr.openshift.io"
+	ownershipReleasedLabel        = "odf.openshift.io/ownership-released"
 )
 
 func drClusterDeploy(drClusterInstance *drclusterInstance, ramenConfig *rmn.RamenConfig) error {
@@ -35,6 +45,13 @@ func drClusterDeploy(drClusterInstance *drclusterInstance, ramenConfig *rmn.Rame
 		}
 
 		objects, err = appendSubscriptionObject(drcluster, mwu, ramenConfig, objects)
+		if err != nil {
+			return err
+		}
+
+		objects, err = appendRecipeSubscriptionObject(
+			drcluster, mwu, ramenConfig, drClusterInstance.reconciler.MCVGetter, objects,
+			&drClusterInstance.requeue)
 		if err != nil {
 			return err
 		}
@@ -60,7 +77,7 @@ func appendSubscriptionObject(
 	ramenConfig *rmn.RamenConfig,
 	objects []interface{},
 ) ([]interface{}, error) {
-	mwSub, err := SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name)
+	mwSub, err := SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name, drClusterSubscriptionName)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +98,7 @@ func appendSubscriptionObject(
 
 	return append(objects,
 		subscription(
+			drClusterSubscriptionName,
 			drClusterOperatorNamespaceNameOrDefault(ramenConfig),
 			drClusterOperatorChannelNameOrDefault(ramenConfig),
 			drClusterOperatorPackageNameOrDefault(ramenConfig),
@@ -88,6 +106,235 @@ func appendSubscriptionObject(
 			drClusterOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig),
 			drClusterOperatorClusterServiceVersionNameOrDefault(ramenConfig),
 		)), nil
+}
+
+func appendRecipeSubscriptionObject(
+	drcluster *rmn.DRCluster,
+	mwu *util.MWUtil,
+	ramenConfig *rmn.RamenConfig,
+	mcv util.ManagedClusterViewGetter,
+	objects []interface{},
+	requeue *bool,
+) ([]interface{}, error) {
+	if !ramenConfig.RecipeOperator.DeploymentAutomationEnabled {
+		return objects, nil
+	}
+
+	proceed, skipCRDGate, err := reconcileExternalRecipeSubscription(drcluster, mwu, mcv, requeue)
+	if err != nil {
+		return nil, err
+	}
+
+	if !proceed {
+		return objects, nil
+	}
+
+	mwSub, err := SubscriptionFromDrClusterManifestWork(mwu, drcluster.Name, recipeSubscriptionName)
+	if err != nil {
+		return nil, err
+	}
+
+	if mwSub != nil {
+		if recipeSubscriptionSpecMatches(mwSub, ramenConfig) {
+			return append(objects, mwSub), nil
+		}
+	} else if !skipCRDGate {
+		ignore, err := ignoreCreateWhenRecipeCRDPresent(mcv, mwu, drcluster.Name)
+		if err != nil {
+			return nil, err
+		}
+
+		if ignore {
+			return objects, nil
+		}
+	}
+
+	return append(objects,
+		subscription(
+			recipeSubscriptionName,
+			recipeOperatorNamespaceNameOrDefault(ramenConfig),
+			recipeOperatorChannelNameOrDefault(ramenConfig),
+			recipeOperatorPackageNameOrDefault(ramenConfig),
+			recipeOperatorCatalogSourceNameOrDefault(ramenConfig),
+			recipeOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig),
+			recipeOperatorClusterServiceVersionNameOrDefault(ramenConfig),
+		)), nil
+}
+
+func recipeSubscriptionSpecMatches(sub *operatorsv1alpha1.Subscription, ramenConfig *rmn.RamenConfig) bool {
+	return sub.Spec.Channel == recipeOperatorChannelNameOrDefault(ramenConfig) &&
+		sub.Spec.CatalogSource == recipeOperatorCatalogSourceNameOrDefault(ramenConfig) &&
+		sub.Spec.CatalogSourceNamespace == recipeOperatorCatalogSourceNamespaceNameOrDefault(ramenConfig) &&
+		sub.Spec.Package == recipeOperatorPackageNameOrDefault(ramenConfig)
+}
+
+// ignoreCreateWhenRecipeCRDPresent is true when the Recipe CRD already exists and
+// Ramen should not Create a Subscription.
+func ignoreCreateWhenRecipeCRDPresent(
+	mcv util.ManagedClusterViewGetter,
+	mwu *util.MWUtil,
+	clusterName string,
+) (bool, error) {
+	_, err := mcv.GetCRDFromManagedCluster(recipeCRDName, clusterName)
+	if err == nil {
+		mwu.Log.Info("Recipe CRD present without Ramen-managed Subscription; ignoring",
+			"cluster", clusterName, "crd", recipeCRDName)
+
+		return true, nil
+	}
+
+	if !k8serrors.IsNotFound(err) {
+		return false, fmt.Errorf("failed to get Recipe CRD %s on %s: %w", recipeCRDName, clusterName, err)
+	}
+
+	return false, nil
+}
+
+// reconcileExternalRecipeSubscription handles a Recipe Subscription outside the
+// Ramen namespace. Returns:
+//   - proceed=false, err!=nil: failed (MCV/cleanup MW)
+//   - proceed=false, err==nil: leave alone (prior owner still holds it)
+//   - proceed=true, skipCRDGate=false: no external Sub (caller Create only if CRD absent)
+//   - proceed=true, skipCRDGate=true: ownership released - Create/Manage in Ramen NS
+//     first; external Sub deletion is progressed asynchronously (no wait)
+func reconcileExternalRecipeSubscription(
+	drcluster *rmn.DRCluster,
+	mwu *util.MWUtil,
+	mcv util.ManagedClusterViewGetter,
+	requeue *bool,
+) (proceed bool, skipCRDGate bool, err error) {
+	existing, err := mcv.GetSubscriptionFromManagedCluster(
+		recipeSubscriptionName, externalSubscriptionNamespace, drcluster.Name)
+	if err != nil && !k8serrors.IsNotFound(err) {
+		return false, false, fmt.Errorf("failed to get recipe subscription from %s on %s: %w",
+			externalSubscriptionNamespace, drcluster.Name, err)
+	}
+
+	if k8serrors.IsNotFound(err) || existing == nil {
+		mwu.Log.Info("no Recipe Subscription in external namespace; evaluating Ramen namespace path",
+			"cluster", drcluster.Name, "namespace", externalSubscriptionNamespace)
+
+		if err := mwu.DeleteManifestWork(externalRecipeCleanupMWName, drcluster.Name); err != nil {
+			return false, false, err
+		}
+
+		return true, false, nil
+	}
+
+	if existing.GetLabels()[ownershipReleasedLabel] != "true" {
+		mwu.Log.Info("Recipe Subscription found in external namespace without ownership-released label; leaving it",
+			"cluster", drcluster.Name, "namespace", externalSubscriptionNamespace,
+			"subscription", existing.Name, "label", ownershipReleasedLabel)
+
+		if err := mwu.DeleteManifestWork(externalRecipeCleanupMWName, drcluster.Name); err != nil {
+			return false, false, err
+		}
+
+		return false, false, nil
+	}
+
+	// Create in Ramen NS first; delete the released external Sub in the background.
+	mwu.Log.Info("Recipe Subscription ownership released; creating in Ramen namespace then deleting external Sub",
+		"cluster", drcluster.Name, "namespace", externalSubscriptionNamespace,
+		"subscription", existing.Name, "label", ownershipReleasedLabel)
+
+	if err := migrateExternalRecipeSubscription(mwu, drcluster.Name, existing, requeue); err != nil {
+		return false, false, err
+	}
+
+	return true, true, nil
+}
+
+// migrateExternalRecipeSubscription advances async deletion of a released
+// external Subscription (create cleanup MW -> Applied -> delete MW).
+// Incomplete steps and retryable cleanup failures return nil so the caller can
+// still Create/Manage in Ramen NS. Create/delete failures set *requeue so the
+// controller retries (MW/MCV watches alone may not fire).
+func migrateExternalRecipeSubscription(
+	mwu *util.MWUtil,
+	clusterName string,
+	sub *operatorsv1alpha1.Subscription,
+	requeue *bool,
+) error {
+	if sub.GetDeletionTimestamp() != nil {
+		mwu.Log.Info("external Recipe Subscription already deleting",
+			"cluster", clusterName, "namespace", externalSubscriptionNamespace,
+			"subscription", sub.Name)
+
+		return nil
+	}
+
+	foundMW := &ocmworkv1.ManifestWork{}
+
+	err := mwu.Client.Get(mwu.Ctx, types.NamespacedName{
+		Name:      externalRecipeCleanupMWName,
+		Namespace: clusterName,
+	}, foundMW)
+	if k8serrors.IsNotFound(err) {
+		mwu.Log.Info("creating cleanup ManifestWork to delete Recipe Subscription in external namespace",
+			"cluster", clusterName, "namespace", externalSubscriptionNamespace,
+			"manifestwork", externalRecipeCleanupMWName)
+
+		if err := createExternalRecipeCleanupMW(mwu, clusterName, sub); err != nil {
+			mwu.Log.Error(err, "failed to create cleanup ManifestWork; will retry",
+				"cluster", clusterName, "manifestwork", externalRecipeCleanupMWName)
+
+			*requeue = true
+		}
+
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to get recipe external cleanup ManifestWork: %w", err)
+	}
+
+	if !util.IsManifestInAppliedState(foundMW) {
+		mwu.Log.Info("cleanup ManifestWork not Applied yet; will retry when Applied",
+			"cluster", clusterName, "manifestwork", externalRecipeCleanupMWName)
+
+		return nil
+	}
+
+	mwu.Log.Info("deleting Applied cleanup ManifestWork to remove Recipe Subscription from external namespace",
+		"cluster", clusterName, "namespace", externalSubscriptionNamespace,
+		"manifestwork", externalRecipeCleanupMWName)
+
+	if err := mwu.DeleteManifestWork(externalRecipeCleanupMWName, clusterName); err != nil {
+		mwu.Log.Error(err, "failed to delete cleanup ManifestWork; will retry",
+			"cluster", clusterName, "manifestwork", externalRecipeCleanupMWName)
+
+		*requeue = true
+	}
+
+	return nil
+}
+
+func createExternalRecipeCleanupMW(
+	mwu *util.MWUtil,
+	clusterName string,
+	sub *operatorsv1alpha1.Subscription,
+) error {
+	subCopy := sub.DeepCopy()
+	subCopy.TypeMeta = metav1.TypeMeta{
+		Kind:       "Subscription",
+		APIVersion: "operators.coreos.com/v1alpha1",
+	}
+	subCopy.Namespace = externalSubscriptionNamespace
+
+	manifest, err := mwu.GenerateManifest(subCopy)
+	if err != nil {
+		return fmt.Errorf("failed to generate recipe external cleanup manifest: %w", err)
+	}
+
+	return mwu.CreateOrUpdateManifestWorkWithDeleteOption(
+		externalRecipeCleanupMWName,
+		clusterName,
+		[]ocmworkv1.Manifest{*manifest},
+		&ocmworkv1.DeleteOption{
+			PropagationPolicy: ocmworkv1.DeletePropagationPolicyTypeForeground,
+		},
+	)
 }
 
 var olmClusterRole = &rbacv1.ClusterRole{
@@ -162,6 +409,7 @@ func operatorGroup(namespaceName string) *operatorsv1.OperatorGroup {
 }
 
 func subscription(
+	name string,
 	namespaceName string,
 	channelName string,
 	packageName string,
@@ -172,7 +420,7 @@ func subscription(
 	return &operatorsv1alpha1.Subscription{
 		TypeMeta: metav1.TypeMeta{Kind: "Subscription", APIVersion: "operators.coreos.com/v1alpha1"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ramen-dr-cluster-subscription",
+			Name:      name,
 			Namespace: namespaceName,
 			Labels: map[string]string{
 				util.CreatedByRamenLabel: "true",
@@ -192,6 +440,7 @@ func subscription(
 func SubscriptionFromDrClusterManifestWork(
 	mwu *util.MWUtil,
 	clusterName string,
+	subscriptionName string,
 ) (*operatorsv1alpha1.Subscription, error) {
 	mw, err := mwu.GetDrClusterManifestWork(clusterName)
 	if err != nil {
@@ -208,7 +457,7 @@ func SubscriptionFromDrClusterManifestWork(
 		Kind:    "Subscription",
 	}
 
-	subRaw, err := util.GetRawExtension(mw.Spec.Workload.Manifests, gvk)
+	subRaw, err := util.GetRawExtensionByName(mw.Spec.Workload.Manifests, gvk, subscriptionName)
 	if err != nil {
 		return nil, fmt.Errorf("failed fetching subscription from cluster '%v' manifest %w", clusterName, err)
 	}

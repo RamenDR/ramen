@@ -12,10 +12,13 @@ import (
 	volrep "github.com/csi-addons/kubernetes-csi-addons/api/replication.storage/v1alpha1"
 	"github.com/go-logr/logr"
 	snapv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	recipev1 "github.com/ramendr/recipe/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ocmworkv1 "open-cluster-management.io/api/work/v1"
 	viewv1beta1 "open-cluster-management.io/multicloud-operators-subscription/pkg/apis/view/v1beta1"
@@ -209,7 +212,29 @@ func (f FakeMCVGetter) GetRecipeFromManagedCluster(managedCluster, resourceName,
 	return nil, nil
 }
 
+func (f FakeMCVGetter) GetSubscriptionFromManagedCluster(
+	resourceName, resourceNamespace, managedCluster string,
+) (*operatorsv1alpha1.Subscription, error) {
+	return nil, nil
+}
+
+func (f FakeMCVGetter) GetCRDFromManagedCluster(
+	crdName, managedCluster string,
+) (*apiextensionsv1.CustomResourceDefinition, error) {
+	// Default: Recipe CRD absent -> hub may create Recipe Subscription.
+	return nil, k8serrors.NewNotFound(
+		schema.GroupResource{Group: "apiextensions.k8s.io", Resource: "customresourcedefinitions"},
+		crdName,
+	)
+}
+
 func (f FakeMCVGetter) DeleteRecipeManagedClusterView(
+	resourceName, resourceNamespace, clusterName string,
+) error {
+	return nil
+}
+
+func (f FakeMCVGetter) DeleteSubscriptionManagedClusterView(
 	resourceName, resourceNamespace, clusterName string,
 ) error {
 	return nil

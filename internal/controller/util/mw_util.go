@@ -466,6 +466,16 @@ func GetRawExtension(
 	manifests []ocmworkv1.Manifest,
 	gvk schema.GroupVersionKind,
 ) (*runtime.RawExtension, error) {
+	return GetRawExtensionByName(manifests, gvk, "")
+}
+
+// GetRawExtensionByName returns the first manifest matching gvk. When name is
+// non-empty, the object's metadata.name must also match.
+func GetRawExtensionByName(
+	manifests []ocmworkv1.Manifest,
+	gvk schema.GroupVersionKind,
+	name string,
+) (*runtime.RawExtension, error) {
 	for _, manifest := range manifests {
 		obj := &unstructured.Unstructured{}
 
@@ -475,9 +485,15 @@ func GetRawExtension(
 		}
 
 		objgvk := obj.GroupVersionKind()
-		if objgvk == gvk {
-			return &manifest.RawExtension, nil
+		if objgvk != gvk {
+			continue
 		}
+
+		if name != "" && obj.GetName() != name {
+			continue
+		}
+
+		return &manifest.RawExtension, nil
 	}
 
 	return nil, nil
@@ -628,6 +644,27 @@ var (
 		},
 	}
 )
+
+// CreateOrUpdateManifestWorkWithDeleteOption creates or updates a ManifestWork
+// with the given manifests and delete option (may be nil).
+func (mwu *MWUtil) CreateOrUpdateManifestWorkWithDeleteOption(
+	name, managedClusterNamespace string,
+	manifests []ocmworkv1.Manifest,
+	deleteOption *ocmworkv1.DeleteOption,
+) error {
+	mw := mwu.newManifestWork(
+		name,
+		managedClusterNamespace,
+		map[string]string{CreatedByRamenLabel: "true"},
+		manifests,
+		nil,
+	)
+	mw.Spec.DeleteOption = deleteOption
+
+	_, err := mwu.createOrUpdateManifestWork(mw, managedClusterNamespace)
+
+	return err
+}
 
 func (mwu *MWUtil) GenerateManifest(obj interface{}) (*ocmworkv1.Manifest, error) {
 	objJSON, err := json.Marshal(obj)

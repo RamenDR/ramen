@@ -14,6 +14,7 @@ import (
 	volrep "github.com/csi-addons/kubernetes-csi-addons/api/replication.storage/v1alpha1"
 	"github.com/go-logr/logr"
 	snapv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	recipev1 "github.com/ramendr/recipe/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -95,6 +96,14 @@ type ManagedClusterViewGetter interface {
 	GetRecipeFromManagedCluster(
 		managedCluster, resourceName, resourceNamespace string) (*recipev1.Recipe, error)
 
+	GetSubscriptionFromManagedCluster(
+		resourceName, resourceNamespace, managedCluster string,
+	) (*operatorsv1alpha1.Subscription, error)
+
+	GetCRDFromManagedCluster(
+		crdName, managedCluster string,
+	) (*apiextensionsv1.CustomResourceDefinition, error)
+
 	ListVGRClassMCVs(managedCluster string) (*viewv1beta1.ManagedClusterViewList, error)
 
 	GetResource(mcv *viewv1beta1.ManagedClusterView, resource interface{}) error
@@ -108,6 +117,8 @@ type ManagedClusterViewGetter interface {
 	DeleteNFManagedClusterView(resourceName, resourceNamespace, clusterName, resourceType string) error
 
 	DeleteRecipeManagedClusterView(resourceName, resourceNamespace, clusterName string) error
+
+	DeleteSubscriptionManagedClusterView(resourceName, resourceNamespace, clusterName string) error
 }
 
 type ManagedClusterViewGetterImpl struct {
@@ -384,6 +395,12 @@ func (m ManagedClusterViewGetterImpl) selectVGSGroupVersionFromManagedCluster(
 	})
 }
 
+func (m ManagedClusterViewGetterImpl) GetCRDFromManagedCluster(
+	crdName, managedCluster string,
+) (*apiextensionsv1.CustomResourceDefinition, error) {
+	return m.getCRDFromManagedCluster(crdName, managedCluster, nil)
+}
+
 func (m ManagedClusterViewGetterImpl) getCRDFromManagedCluster(
 	crdName, managedCluster string,
 	annotations map[string]string,
@@ -490,6 +507,27 @@ func (m ManagedClusterViewGetterImpl) GetRecipeFromManagedCluster(cluster, resou
 		recipe)
 
 	return recipe, err
+}
+
+func (m ManagedClusterViewGetterImpl) GetSubscriptionFromManagedCluster(
+	resourceName, resourceNamespace, managedCluster string,
+) (*operatorsv1alpha1.Subscription, error) {
+	sub := &operatorsv1alpha1.Subscription{}
+
+	err := m.getResourceFromManagedCluster(
+		resourceName,
+		resourceNamespace,
+		managedCluster,
+		nil,
+		nil,
+		BuildManagedClusterViewName(resourceName, resourceNamespace, "subscription"),
+		"Subscription",
+		operatorsv1alpha1.GroupName,
+		operatorsv1alpha1.GroupVersion,
+		sub,
+	)
+
+	return sub, err
 }
 
 func (m ManagedClusterViewGetterImpl) ListVRClassMCVs(cluster string) (*viewv1beta1.ManagedClusterViewList, error) {
@@ -710,6 +748,15 @@ func (m ManagedClusterViewGetterImpl) DeleteRecipeManagedClusterView(
 ) error {
 	logger := ctrl.Log.WithName("MCV").WithValues("resouceName", resourceName)
 	mcvName := BuildManagedClusterViewName(resourceName, resourceNamespace, "recipe")
+
+	return m.DeleteManagedClusterView(clusterName, mcvName, logger)
+}
+
+func (m ManagedClusterViewGetterImpl) DeleteSubscriptionManagedClusterView(
+	resourceName, resourceNamespace, clusterName string,
+) error {
+	logger := ctrl.Log.WithName("MCV").WithValues("resouceName", resourceName)
+	mcvName := BuildManagedClusterViewName(resourceName, resourceNamespace, "subscription")
 
 	return m.DeleteManagedClusterView(clusterName, mcvName, logger)
 }

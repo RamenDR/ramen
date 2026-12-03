@@ -22,5 +22,13 @@ drClusterOperator:
   catalogSourceName: ramen-catalog
   catalogSourceNamespaceName: ramen-system
   clusterServiceVersionName: ramen-dr-cluster-operator.v0.0.1
+recipeOperator:
+  deploymentAutomationEnabled: true
+  channelName: alpha
+  packageName: recipe
+  namespaceName: ramen-system
+  catalogSourceName: ramen-catalog
+  catalogSourceNamespaceName: ramen-system
+  clusterServiceVersionName: recipe.v0.0.1
 veleroNamespaceName: "openshift-adp"
 retainNamespaceSCCAcrossPeers: true
