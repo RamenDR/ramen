@@ -1,14 +1,10 @@
 # SPDX-FileCopyrightText: The RamenDR authors
 # SPDX-License-Identifier: Apache-2.0
 
-# DRIVER can be overriden to allow testing in github when we don't have
-# hardware acceleration for VMs.
-DRIVER ?= vm
-
 # drenv start timeout in seconds
 TIMEOUT ?= 600
 
-env := envs/$(DRIVER).yaml
+env := envs/vm.yaml
 prefix := drenv-test-
 
 sources := $(wildcard \
