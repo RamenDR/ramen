@@ -94,6 +94,18 @@ func (v *VRGInstance) kubeObjectsProtect(
 		return
 	}
 
+	if v.isSingleGroupRestore() {
+		// Within VM-protecting VRGs, only vm-recipe tells us for certain that VMs
+		// are protected; isNamespaceScopedVMProtection is a "likely protecting VMs"
+		// heuristic, so the plugin-enablement check stays scoped to vm-recipe.
+		if util.IsVMRecipe(v.instance.Spec.KubeObjectProtection) {
+			v.kubeVirtBackupReady = v.ensureKubeVirtVeleroPluginEnabled()
+			if !v.kubeVirtBackupReady {
+				result.Requeue = true // poll again soon; patch/rollout may still be in progress
+			}
+		}
+	}
+
 	// TODO tolerate and remove
 	if len(v.s3StoreAccessors) == 0 {
 		v.log.Info("Kube objects capture store list empty")
@@ -442,8 +454,11 @@ func (v *VRGInstance) executeCaptureSteps(result *ctrl.Result, pathName, capture
 	hooksSucceeded := false
 	anyHookFailed := false
 	lastCaptureHookFailureMessage := ""
+
 	labels := util.OwnerLabels(v.instance)
-	labels[util.VeleroKubevirtMetadataOnlyBackupLabel] = "true"
+	if v.kubeVirtBackupReady {
+		labels[util.VeleroKubevirtMetadataOnlyBackupLabel] = "true"
+	}
 
 	for groupNumber, captureGroup := range captureSteps {
 		var err error

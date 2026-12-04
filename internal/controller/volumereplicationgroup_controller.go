@@ -590,6 +590,9 @@ type VRGInstance struct {
 	// selectedNonCGVolRep is set for this reconcile when PVC classification
 	// chooses VolumeReplication because the peer is not grouping.
 	selectedNonCGVolRep bool
+	// kubeVirtBackupReady is set for this reconcile once the kubevirt-velero-plugin
+	// has been confirmed enabled and loaded in the target Velero/OADP installation.
+	kubeVirtBackupReady bool
 }
 
 // struct with pv with volrepclass and volsync
