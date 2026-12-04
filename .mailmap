@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: The RamenDR authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Canonical author identities for git shortlog and other Git reports.
+# Use each author's most frequent email address in the commit history,
+# excluding machine-local addresses.
+Aman Agrawal <aman_31dec@yahoo.in> <amanagrawal@Amans-MacBook-Pro.local>
+Annaraya Narasagond <annarayanarasagond@gmail.com> <143648354+asn1809@users.noreply.github.com>
+Annaraya Narasagond <annarayanarasagond@gmail.com> <annaraya.narasagond@ibm.com>
+Benamar Mekhissi <bmekhiss@ibm.com> <38288784+BenamarMk@users.noreply.github.com>
+Benamar Mekhissi <bmekhiss@ibm.com> <benamar.mekhissi@hpe.com>
+Benamar Mekhissi <bmekhiss@ibm.com> <benamar@Benamars-MacBook-Pro-2.local>
+Benamar Mekhissi <bmekhiss@ibm.com> <bmekhiss@redhat.com>
+Elena Kiva <elenage@il.ibm.com>
+hatfieldbrian <bhatfiel@redhat.com>
+hatfieldbrian <bhatfiel@redhat.com> <81722870+hatfieldbrian@users.noreply.github.com>
+Jack Lu <jilu@redhat.com>
+Jack Lu <jilu@redhat.com> <102787934+par97@users.noreply.github.com>
+Jolly Mishra <jmishra@redhat.com> <jmishra@localhost.localdomain>
+Nir Soffer <nsoffer@redhat.com> <nirsof@gmail.com>
+Parikshith <parikshithb@gmail.com> <pbyregow@redhat.com>
+Pruthvi T D <prd@redhat.com>
+raaizik <132667934+raaizik@users.noreply.github.com> <Racheli.Aizik@ibm.com>
+Raghavendra M <raghavendra@redhat.com>
+Raghavendra Talur <raghavendra.talur@gmail.com> <rtalur@redhat.com>
+Rakesh GM <rakeshgm@redhat.com>
+Rakesh GM <rakeshgm@redhat.com> <rakeshgm014@gmail.com>
+Shyamsundar Ranganathan <srangana@redhat.com>
+Veera Deenadhayalan <vdeenadh@redhat.com> <77178889+vdeenadh@users.noreply.github.com>
+youhwsh <youhangwang@foxmail.com>
