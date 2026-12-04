@@ -476,6 +476,9 @@ jobs:
             r"^LICENSES/.*",
             r"^OWNERS$",
 
+            # Git author and committer aliases do not affect e2e.
+            r"^\.mailmap$",
+
             # GitHub configuration. e2e.yaml is always run from the
             # default branch (issue_comment and workflow_run triggers),
             # and other workflows cannot affect the e2e jobs.
