@@ -421,7 +421,29 @@ jobs:
             -f description="$description" \
             -f target_url="$run_url"
 
-    # A canceled test gets a comment and does not change the status.
+    - name: Read current pull request head
+      id: head
+      if: always() && steps.owner.outputs.owned == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.issue.number }}
+        HEAD_SHA: ${{ needs.start.outputs.head_sha }}
+      run: |
+        if ! current_head="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)" ||
+            [ -z "$current_head" ]; then
+          echo "::warning::Failed to check the pull request head"
+          exit 0
+        fi
+        if [ "$current_head" = "$HEAD_SHA" ]; then
+          moved=false
+        else
+          moved=true
+        fi
+        echo "sha=$current_head" >> "$GITHUB_OUTPUT"
+        echo "moved=$moved" >> "$GITHUB_OUTPUT"
+
+    # A canceled test gets a comment unless a replacement is pending.
     # always() posts the result when an earlier finish step failed.
     # A failed comment does not fail the job.
     - name: Comment on the pull request
@@ -434,6 +456,8 @@ jobs:
         TEST_RESULT: ${{ needs.test.result }}
         AUTHOR: ${{ github.event.comment.user.login }}
         HEAD_SHA: ${{ needs.start.outputs.head_sha }}
+        CURRENT_HEAD: ${{ steps.head.outputs.sha }}
+        HEAD_MOVED: ${{ steps.head.outputs.moved }}
         RUN_NUMBER: ${{ github.run_number }}
         RUN_ATTEMPT: ${{ needs.start.outputs.run_attempt }}
       run: |
@@ -444,21 +468,29 @@ jobs:
           *) exit 0 ;;
         esac
         run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
-        body="$(printf 'Hey @%s, [e2e run %s#%s](%s) %s for %s.' \
-            "$AUTHOR" "$RUN_NUMBER" "$RUN_ATTEMPT" "$run_url" "$verb" "${HEAD_SHA:0:12}")"
-        # A canceled run usually means a newer run replaced it. Commenting that
-        # head moved would be too noisy.
-        if [ "$TEST_RESULT" != cancelled ]; then
-          if ! current_head="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)" ||
-              [ -z "$current_head" ]; then
-            echo "::warning::Failed to check the pull request head"
-          elif [ "$current_head" != "$HEAD_SHA" ]; then
+        warning=
+        if [ "$HEAD_MOVED" = true ]; then
+          if [ "$TEST_RESULT" = cancelled ]; then
+            if ! pending_url="$(gh api --paginate \
+                "repos/$REPO/commits/$CURRENT_HEAD/status?per_page=100" \
+                --jq '.statuses[] | select(.context == env.CONTEXT and .state == "pending") | .target_url // empty')"; then
+              echo "::warning::Failed to check for a replacement e2e run on $CURRENT_HEAD"
+            elif [ -n "$pending_url" ] && [ "$pending_url" != "$run_url" ]; then
+              echo "Skipping cancellation comment: a replacement e2e run is pending on $CURRENT_HEAD"
+              exit 0
+            fi
+          else
             warning="$(printf '%s\n' \
                 '> [!IMPORTANT]' \
                 '> The pull request head moved after starting e2e.' \
                 '> Please add a new `/test e2e` comment to test the current version.')"
-            body="$(printf '%s\n\n%s' "$body" "$warning")"
           fi
+        fi
+
+        body="$(printf 'Hey @%s, [e2e run %s#%s](%s) %s for %s.' \
+            "$AUTHOR" "$RUN_NUMBER" "$RUN_ATTEMPT" "$run_url" "$verb" "${HEAD_SHA:0:12}")"
+        if [ -n "$warning" ]; then
+          body="$(printf '%s\n\n%s' "$body" "$warning")"
         fi
         echo "comment: $body"
         gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" \
