@@ -343,9 +343,31 @@ jobs:
       pull-requests: write
       statuses: write
     steps:
+    - name: Check e2e status ownership
+      id: owner
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ needs.start.outputs.head_sha }}
+        RUN_ATTEMPT: ${{ needs.start.outputs.run_attempt }}
+      run: |
+        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
+        # The combined status returns the latest status for each context.
+        if ! owner_url="$(gh api --paginate \
+            "repos/$REPO/commits/$HEAD_SHA/status?per_page=100" \
+            --jq '.statuses[] | select(.context == env.CONTEXT) | .target_url // empty')"; then
+          echo "::error::Could not check e2e status ownership for $HEAD_SHA"
+          exit 1
+        fi
+        if [ "$owner_url" != "$run_url" ]; then
+          echo "::warning::This run no longer owns the e2e status for $HEAD_SHA; skipping result reporting"
+          exit 0
+        fi
+        echo "owned=true" >> "$GITHUB_OUTPUT"
+
     - name: Compute test duration
       id: test
-      if: needs.test.result == 'success' || needs.test.result == 'failure'
+      if: steps.owner.outputs.owned == 'true' && (needs.test.result == 'success' || needs.test.result == 'failure')
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
@@ -372,7 +394,7 @@ jobs:
     - name: Post e2e status
       # A canceled test leaves the pending status, so the newer run can replace it.
       # Duration is optional. always() posts the result when that step failed.
-      if: always() && (needs.test.result == 'success' || needs.test.result == 'failure')
+      if: always() && steps.owner.outputs.owned == 'true' && (needs.test.result == 'success' || needs.test.result == 'failure')
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
@@ -403,7 +425,7 @@ jobs:
     # always() posts the result when an earlier finish step failed.
     # A failed comment does not fail the job.
     - name: Comment on the pull request
-      if: always()
+      if: always() && steps.owner.outputs.owned == 'true'
       continue-on-error: true
       env:
         GH_TOKEN: ${{ github.token }}
