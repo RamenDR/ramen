@@ -47,7 +47,6 @@ env:
   MAX_WORKERS: 4
   BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
   CONTEXT: e2e / test
-  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
 
 jobs:
   start:
@@ -87,6 +86,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       head_sha: ${{ steps.head.outputs.head_sha }}
+      run_attempt: ${{ steps.pending.outputs.run_attempt }}
     steps:
     # The default branch, for OWNERS. This is not the commit under test.
     - name: Checkout base branch
@@ -154,16 +154,19 @@ jobs:
         echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
 
     - name: Post pending e2e status
+      id: pending
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         HEAD_SHA: ${{ steps.head.outputs.head_sha }}
       run: |
+        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
         gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" \
             -f state=pending \
             -f context="$CONTEXT" \
             -f description="e2e started" \
-            -f target_url="$RUN_URL"
+            -f target_url="$run_url"
+        echo "run_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
     # Runs when authorization or the head check fails, and after they pass.
     # A failed comment does not fail the job.
@@ -180,7 +183,7 @@ jobs:
         JOB_STATUS: ${{ job.status }}
         HEAD_SHA: ${{ steps.head.outputs.head_sha }}
         RUN_NUMBER: ${{ github.run_number }}
-        RUN_ATTEMPT: ${{ github.run_attempt }}
+        RUN_ATTEMPT: ${{ steps.pending.outputs.run_attempt }}
       run: |
         if [ -n "$ERROR" ]; then
           body="$(printf 'Hey @%s, %s' "$AUTHOR" "$ERROR")"
@@ -188,8 +191,9 @@ jobs:
             body="$(printf '%s\n\n%s' "$body" "$RECOVERY")"
           fi
         elif [ "$JOB_STATUS" = success ]; then
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
           body="$(printf 'Hey @%s, [e2e run %s#%s](%s) started for %s.' \
-              "$AUTHOR" "$RUN_NUMBER" "$RUN_ATTEMPT" "$RUN_URL" "${HEAD_SHA:0:12}")"
+              "$AUTHOR" "$RUN_NUMBER" "$RUN_ATTEMPT" "$run_url" "${HEAD_SHA:0:12}")"
         else
           exit 0
         fi
@@ -373,6 +377,7 @@ jobs:
         HEAD_SHA: ${{ needs.start.outputs.head_sha }}
         TEST_RESULT: ${{ needs.test.result }}
         DURATION: ${{ steps.test.outputs.duration }}
+        RUN_ATTEMPT: ${{ needs.start.outputs.run_attempt }}
       run: |
         if [ "$TEST_RESULT" = success ]; then
           state=success
@@ -384,12 +389,13 @@ jobs:
         if [ -n "$DURATION" ]; then
           description="$description in $DURATION"
         fi
+        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
         echo "e2e status: $state ($description)"
         gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" \
             -f state="$state" \
             -f context="$CONTEXT" \
             -f description="$description" \
-            -f target_url="$RUN_URL"
+            -f target_url="$run_url"
 
     # A canceled test gets a comment and does not change the status.
     # always() posts the result when an earlier finish step failed.
@@ -405,7 +411,7 @@ jobs:
         AUTHOR: ${{ github.event.comment.user.login }}
         HEAD_SHA: ${{ needs.start.outputs.head_sha }}
         RUN_NUMBER: ${{ github.run_number }}
-        RUN_ATTEMPT: ${{ github.run_attempt }}
+        RUN_ATTEMPT: ${{ needs.start.outputs.run_attempt }}
       run: |
         case "$TEST_RESULT" in
           success) verb=passed ;;
@@ -413,8 +419,9 @@ jobs:
           cancelled) verb=canceled ;;
           *) exit 0 ;;
         esac
+        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
         body="$(printf 'Hey @%s, [e2e run %s#%s](%s) %s for %s.' \
-            "$AUTHOR" "$RUN_NUMBER" "$RUN_ATTEMPT" "$RUN_URL" "$verb" "${HEAD_SHA:0:12}")"
+            "$AUTHOR" "$RUN_NUMBER" "$RUN_ATTEMPT" "$run_url" "$verb" "${HEAD_SHA:0:12}")"
         # A canceled run usually means a newer run replaced it. Commenting that
         # head moved would be too noisy.
         if [ "$TEST_RESULT" != cancelled ]; then
