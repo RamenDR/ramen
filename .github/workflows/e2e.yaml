@@ -71,11 +71,9 @@ jobs:
           format('{0}/test e2e{1}', fromJSON('"\n"'), fromJSON('"\r\n"'))
         )
       )
-    # A new event waits for this check. Cancelling it would cancel the test.
-    # queue: max keeps every pending start. The default queue keeps one and
-    # cancels the rest.
+    # Serialize PR writes with finish without canceling the running job.
     concurrency:
-      group: ${{ github.workflow }}-start-${{ github.event.issue.number }}
+      group: pr-${{ github.event.issue.number }}-write
       cancel-in-progress: false
       queue: max
     permissions:
@@ -334,6 +332,10 @@ jobs:
     needs: [start, test]
     # Skip if start failed.
     if: always() && needs.start.result == 'success'
+    concurrency:
+      group: pr-${{ github.event.issue.number }}-write
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     permissions:
       actions: read
