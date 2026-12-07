@@ -339,6 +339,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: write
       statuses: write
@@ -423,7 +424,9 @@ jobs:
 
     - name: Read current pull request head
       id: head
-      if: always() && steps.owner.outputs.owned == 'true'
+      if: >-
+        always() && steps.owner.outputs.owned == 'true' &&
+        (needs.test.result == 'success' || needs.test.result == 'failure')
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
@@ -440,14 +443,46 @@ jobs:
         else
           moved=true
         fi
-        echo "sha=$current_head" >> "$GITHUB_OUTPUT"
         echo "moved=$moved" >> "$GITHUB_OUTPUT"
 
-    # A canceled test gets a comment unless a replacement is pending.
+    - name: Check whether a replacement canceled the test
+      id: replacement
+      if: always() && steps.owner.outputs.owned == 'true' && needs.test.result == 'cancelled'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+      run: |
+        # The test job has cancel-in-progress enabled, so GitHub attaches
+        # the concurrency annotation to its check run, not to finish.
+        # Look for the canceled test in the current attempt. On a partial
+        # rerun, start's attempt can refer to a different test execution.
+        if ! test_job_id="$(gh api --paginate \
+            "repos/$REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "test" and .conclusion == "cancelled") | .id')"; then
+          echo "::warning::Failed to find the canceled e2e test job"
+          exit 0
+        fi
+        if [ -z "$test_job_id" ]; then
+          echo "::warning::No canceled e2e test job found in this attempt"
+          exit 0
+        fi
+
+        # GitHub does not expose a structured cancellation reason. Keep the
+        # comment if the annotation is missing, unfamiliar, or unavailable.
+        # Example: Canceling since a higher priority waiting request for e2e-test-32 exists
+        if ! replacement="$(gh api --paginate \
+            "repos/$REPO/check-runs/$test_job_id/annotations?per_page=100" \
+            --jq '.[] | .message | select(startswith("Canceling since a higher priority"))')"; then
+          echo "::warning::Failed to read annotations for the canceled e2e test job"
+        elif [ -n "$replacement" ]; then
+          echo "Skipping cancellation comment: $replacement"
+          echo "found=true" >> "$GITHUB_OUTPUT"
+        fi
+
     # always() posts the result when an earlier finish step failed.
     # A failed comment does not fail the job.
     - name: Comment on the pull request
-      if: always() && steps.owner.outputs.owned == 'true'
+      if: always() && steps.owner.outputs.owned == 'true' && steps.replacement.outputs.found != 'true'
       continue-on-error: true
       env:
         GH_TOKEN: ${{ github.token }}
@@ -456,7 +491,6 @@ jobs:
         TEST_RESULT: ${{ needs.test.result }}
         AUTHOR: ${{ github.event.comment.user.login }}
         HEAD_SHA: ${{ needs.start.outputs.head_sha }}
-        CURRENT_HEAD: ${{ steps.head.outputs.sha }}
         HEAD_MOVED: ${{ steps.head.outputs.moved }}
         RUN_NUMBER: ${{ github.run_number }}
         RUN_ATTEMPT: ${{ needs.start.outputs.run_attempt }}
@@ -467,26 +501,16 @@ jobs:
           cancelled) verb=canceled ;;
           *) exit 0 ;;
         esac
-        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
+
         warning=
-        if [ "$HEAD_MOVED" = true ]; then
-          if [ "$TEST_RESULT" = cancelled ]; then
-            if ! pending_url="$(gh api --paginate \
-                "repos/$REPO/commits/$CURRENT_HEAD/status?per_page=100" \
-                --jq '.statuses[] | select(.context == env.CONTEXT and .state == "pending") | .target_url // empty')"; then
-              echo "::warning::Failed to check for a replacement e2e run on $CURRENT_HEAD"
-            elif [ -n "$pending_url" ] && [ "$pending_url" != "$run_url" ]; then
-              echo "Skipping cancellation comment: a replacement e2e run is pending on $CURRENT_HEAD"
-              exit 0
-            fi
-          else
-            warning="$(printf '%s\n' \
-                '> [!IMPORTANT]' \
-                '> The pull request head moved after starting e2e.' \
-                '> Please add a new `/test e2e` comment to test the current version.')"
-          fi
+        if [ "$HEAD_MOVED" = true ] && [ "$TEST_RESULT" != cancelled ]; then
+          warning="$(printf '%s\n' \
+              '> [!IMPORTANT]' \
+              '> The pull request head moved after starting e2e.' \
+              '> Please add a new `/test e2e` comment to test the current version.')"
         fi
 
+        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
         body="$(printf 'Hey @%s, [e2e run %s#%s](%s) %s for %s.' \
             "$AUTHOR" "$RUN_NUMBER" "$RUN_ATTEMPT" "$run_url" "$verb" "${HEAD_SHA:0:12}")"
         if [ -n "$warning" ]; then

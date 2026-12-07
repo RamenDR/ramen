@@ -45,7 +45,11 @@ When the test passes:
 
 ![e2e passed comment](e2e-comment-passed.png?raw=true)
 
-A failed or canceled test posts the same comment, with `failed` or `canceled`.
+A failed or canceled test can post the same comment, with `failed` or
+`canceled`. If GitHub reports that concurrency canceled the test in favor of a
+newer run for the same pull request, the older run does not post a cancellation
+comment. If the cancellation reason is unavailable or unrecognized, the
+workflow posts the comment.
 
 If the pull request head changed after a passed or failed run, that comment
 includes a warning that a new `/test e2e` comment can test the current version:
