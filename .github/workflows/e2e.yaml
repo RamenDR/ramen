@@ -24,9 +24,9 @@
 #                     | so the job token is not stored in .git/config.
 #   Repo secrets      | Not used by this workflow. Do NOT add secrets
 #                     | without reviewing the security implications.
-#   Skipped status    | skip reads the pull request file list from the API.
-#                     | It does not check out the pull request. It posts
-#                     | success only when e2e is not required.
+#   Skipped status    | skip gets the file list for pinned commits from
+#                     | the API without checking out the pull request.
+#                     | It posts success only when e2e is not required.
 name: e2e
 
 on:
@@ -546,7 +546,8 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+        BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+        HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       shell: python3 {0}
       run: |
         import json
@@ -614,41 +615,32 @@ jobs:
             r"^.*/testdata/.*",
         ]
 
-        def gh(*args):
-            return subprocess.run(
-                ["gh", "api", *args],
-                check=True,
-                text=True,
-                stdout=subprocess.PIPE,
-            ).stdout.strip()
-
         repo = os.environ["REPO"]
-        pr_number = os.environ["PR_NUMBER"]
+        base_sha = os.environ["BASE_SHA"]
+        head_sha = os.environ["HEAD_SHA"]
 
-        changed_files = int(gh(f"repos/{repo}/pulls/{pr_number}", "--jq", ".changed_files"))
-        if changed_files == 0:
-            print("no changed files")
+        # Compare pinned commits so a push cannot change the diff.
+        # GitHub returns at most 300 files, all on the first page.
+        endpoint = f"repos/{repo}/compare/{base_sha}...{head_sha}?per_page=1&page=1"
+        response = subprocess.check_output(["gh", "api", endpoint])
+        files = json.loads(response).get("files")
+        if files is None:
+            print("::warning::Compare response is missing the file list; not marking e2e as skipped")
+            sys.exit(0)
+        if len(files) >= 300:
+            print("::warning::Compare file list reached the 300-file limit and may be truncated; not marking e2e as skipped")
+            sys.exit(0)
+        if not files:
+            print("No changed files")
             sys.exit(0)
 
-        # GitHub returns at most 3000 file records. A shorter list than
-        # changed_files hides a later file, so this change cannot be skipped.
-        # A rename lists the new name and the old name. Either one can
-        # require e2e. Count records before adding the old name.
-        changes = gh(
-            "--paginate",
-            f"repos/{repo}/pulls/{pr_number}/files",
-            "--jq", ".[] | {filename, previous_filename}",
-        ).splitlines()
-        if len(changes) != changed_files:
-            print(f"file list is incomplete: {len(changes)} of {changed_files}")
-            sys.exit(0)
-
+        # Either path of a rename can require e2e.
         names = []
-        for line in changes:
-            change = json.loads(line)
+        for change in files:
             names.append(change["filename"])
-            if change["previous_filename"]:
-                names.append(change["previous_filename"])
+            previous_name = change.get("previous_filename")
+            if previous_name:
+                names.append(previous_name)
 
         skip_re = re.compile("|".join(f"(?:{pattern})" for pattern in SKIP))
         requires_e2e = [name for name in names if not skip_re.fullmatch(name)]
