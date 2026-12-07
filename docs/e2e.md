@@ -28,9 +28,13 @@ canceled.
 
 ### Skipping e2e
 
-The e2e job is skipped when every changed file matches a pattern in the `SKIP`
-list in [e2e.yaml](../.github/workflows/e2e.yaml). The pull request gets a
-successful `e2e / test` status, `skipped - this change does not require e2e`.
+When every changed file matches a pattern in the `SKIP` list in
+[e2e.yaml](../.github/workflows/e2e.yaml), the pull request gets a successful
+`e2e / test` status, `skipped - this change does not require e2e`. The status
+links to the workflow run that checked the change.
+
+You can still run `/test e2e` on these pull requests without replacing the skip
+status. The workflow posts start and completion comments for the manual run.
 
 To skip e2e for another kind of change, add a regular expression to that list.
 Each pattern is matched against the full path of a changed file.
@@ -41,15 +45,15 @@ The workflow comments on the pull request when the test starts:
 
 ![e2e started comment](e2e-comment-started.png?raw=true)
 
-When the test passes:
+When a test passes and the workflow reports its result:
 
 ![e2e passed comment](e2e-comment-passed.png?raw=true)
 
 A failed or canceled test can post the same comment, with `failed` or
 `canceled`. If GitHub reports that concurrency canceled the test in favor of a
 newer run for the same pull request, the older run does not post a cancellation
-comment. If the cancellation reason is unavailable or unrecognized, the
-workflow posts the comment.
+comment. This also works when e2e was skipped. If the cancellation reason is
+unavailable or unrecognized, the workflow posts the comment.
 
 If the pull request head changed after a passed or failed run, that comment
 includes a warning that a new `/test e2e` comment can test the current version:

@@ -47,6 +47,8 @@ env:
   MAX_WORKERS: 4
   BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
   CONTEXT: e2e / test
+  # Identify skip statuses by their run URL rather than their description.
+  SKIP_URL_FRAGMENT: '#skip'
 
 jobs:
   start:
@@ -151,19 +153,31 @@ jobs:
         fi
         echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
 
-    - name: Post pending e2e status
+    - name: Post pending e2e status unless skipped
       id: pending
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         HEAD_SHA: ${{ steps.head.outputs.head_sha }}
       run: |
-        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-        gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state=pending \
-            -f context="$CONTEXT" \
-            -f description="e2e started" \
-            -f target_url="$run_url"
+        skipped="$(gh api --paginate \
+            "repos/$REPO/commits/$HEAD_SHA/status?per_page=100" \
+            --jq '
+              .statuses[]
+              | select(.context == env.CONTEXT and .state == "success")
+              | select((.target_url // "") | endswith(env.SKIP_URL_FRAGMENT))
+              | "skipped"
+            ')"
+        if [ -n "$skipped" ]; then
+          echo "e2e is not required; leaving the skip status unchanged"
+        else
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" \
+              -f state=pending \
+              -f context="$CONTEXT" \
+              -f description="e2e started" \
+              -f target_url="$run_url"
+        fi
         echo "run_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
     # Runs when authorization or the head check fails, and after they pass.
@@ -352,7 +366,6 @@ jobs:
         HEAD_SHA: ${{ needs.start.outputs.head_sha }}
         RUN_ATTEMPT: ${{ needs.start.outputs.run_attempt }}
       run: |
-        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
         # The combined status returns the latest status for each context.
         if ! owner_url="$(gh api --paginate \
             "repos/$REPO/commits/$HEAD_SHA/status?per_page=100" \
@@ -360,11 +373,25 @@ jobs:
           echo "::error::Could not check e2e status ownership for $HEAD_SHA"
           exit 1
         fi
-        if [ "$owner_url" != "$run_url" ]; then
-          echo "::warning::This run no longer owns the e2e status for $HEAD_SHA; skipping result reporting"
-          exit 0
+
+        # url#fragment -> url, #fragment
+        url="${owner_url%%#*}"
+        fragment="${owner_url#"$url"}"
+
+        run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$RUN_ATTEMPT"
+        owned=false
+        skipped=false
+        if [ "$fragment" = "$SKIP_URL_FRAGMENT" ]; then
+          # The manual run can comment but cannot replace the skip status.
+          skipped=true
+          echo "e2e is not required; leaving the skip status unchanged"
+        elif [ "$url" = "$run_url" ]; then
+          owned=true
+        else
+          echo "This run does not own the e2e status for $HEAD_SHA; leaving it unchanged"
         fi
-        echo "owned=true" >> "$GITHUB_OUTPUT"
+        echo "owned=$owned" >> "$GITHUB_OUTPUT"
+        echo "skipped=$skipped" >> "$GITHUB_OUTPUT"
 
     - name: Compute test duration
       id: test
@@ -425,7 +452,7 @@ jobs:
     - name: Read current pull request head
       id: head
       if: >-
-        always() && steps.owner.outputs.owned == 'true' &&
+        always() && (steps.owner.outputs.owned == 'true' || steps.owner.outputs.skipped == 'true') &&
         (needs.test.result == 'success' || needs.test.result == 'failure')
       env:
         GH_TOKEN: ${{ github.token }}
@@ -447,7 +474,9 @@ jobs:
 
     - name: Check whether a replacement canceled the test
       id: replacement
-      if: always() && steps.owner.outputs.owned == 'true' && needs.test.result == 'cancelled'
+      if: >-
+        always() && (steps.owner.outputs.owned == 'true' || steps.owner.outputs.skipped == 'true') &&
+        needs.test.result == 'cancelled'
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
@@ -482,7 +511,9 @@ jobs:
     # always() posts the result when an earlier finish step failed.
     # A failed comment does not fail the job.
     - name: Comment on the pull request
-      if: always() && steps.owner.outputs.owned == 'true' && steps.replacement.outputs.found != 'true'
+      if: >-
+        always() && (steps.owner.outputs.owned == 'true' || steps.owner.outputs.skipped == 'true') &&
+        steps.replacement.outputs.found != 'true'
       continue-on-error: true
       env:
         GH_TOKEN: ${{ github.token }}
@@ -698,10 +729,12 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         SKIP_DESCRIPTION: skipped - this change does not require e2e
       run: |
         echo "e2e status: success ($SKIP_DESCRIPTION)"
         gh api --method POST "repos/$REPO/statuses/$HEAD_SHA" \
             -f state=success \
             -f context="$CONTEXT" \
-            -f description="$SKIP_DESCRIPTION"
+            -f description="$SKIP_DESCRIPTION" \
+            -f target_url="$RUN_URL$SKIP_URL_FRAGMENT"
