@@ -24,16 +24,16 @@
 #                     | so the job token is not stored in .git/config.
 #   Repo secrets      | Not used by this workflow. Do NOT add secrets
 #                     | without reviewing the security implications.
-#   Skipped status    | skip gets the file list for pinned commits from
+#   Skipped status    | check gets the file list for pinned commits from
 #                     | the API without checking out the pull request.
-#                     | It posts success only when e2e is not required.
+#                     | skip posts success only when e2e is not required.
 name: e2e
 
 on:
   issue_comment:
     types: [created]
   # ramen runs on every pull request, including a docs-only change.
-  # requested starts skip when that run is queued. The file list is
+  # requested starts check when that run is queued. The file list is
   # already on the pull request.
   workflow_run:
     workflows: [ramen]
@@ -71,7 +71,7 @@ jobs:
           format('{0}/test e2e{1}', fromJSON('"\n"'), fromJSON('"\r\n"'))
         )
       )
-    # Serialize PR writes with finish without canceling the running job.
+    # Serialize PR writes with finish and skip without canceling jobs.
     concurrency:
       group: pr-${{ github.event.issue.number }}-write
       cancel-in-progress: false
@@ -520,8 +520,8 @@ jobs:
         gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" \
             --raw-field body="$body"
 
-  # Posts a success status when this change does not require e2e.
-  skip:
+  # Check if the PR head requires e2e. If not, skip updates its status.
+  check:
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request'
@@ -529,7 +529,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      statuses: write
+    outputs:
+      pr_number: ${{ steps.pr.outputs.pr_number }}
+      skip: ${{ steps.check.outputs.skip }}
     steps:
     # Skipping e2e is a convenience for PRs targeting the default branch.
     # The status belongs to the commit, so a docs-only diff against another
@@ -678,9 +680,20 @@ jobs:
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             out.write("skip=true\n")
 
+  # Post success when check determines e2e is not required.
+  # Use the PR number from check to share the write lock with start and finish.
+  skip:
+    needs: check
+    if: needs.check.outputs.skip == 'true'
+    concurrency:
+      group: pr-${{ needs.check.outputs.pr_number }}-write
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    permissions:
+      statuses: write
+    steps:
     - name: Post skipped e2e status
-      id: status
-      if: steps.check.outputs.skip == 'true'
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
