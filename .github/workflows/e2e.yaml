@@ -507,14 +507,46 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
-    - name: Check if e2e is required
-      id: check
+    # Skipping e2e is a convenience for PRs targeting the default branch.
+    # The status belongs to the commit, so a docs-only diff against another
+    # branch must not exempt that commit from e2e on main. We can extend
+    # this policy to release branches if we start running e2e there.
+    - name: Find pull request and base commit
+      id: pr
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+        HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
         HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        pr="$(gh api --method GET "repos/$REPO/pulls" \
+            -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" -f base="$DEFAULT_BRANCH" \
+            --jq '
+              [
+                .[]
+                | select(.head.sha == env.HEAD_SHA)
+                | {pr_number: .number, base_sha: .base.sha}
+              ][0] // empty
+            ')"
+        if [ -z "$pr" ]; then
+          echo "::warning::No open pull request to $DEFAULT_BRANCH at $HEAD_SHA; not marking e2e as skipped"
+          exit 0
+        fi
+        pr_number="$(jq -er '.pr_number' <<< "$pr")"
+        base_sha="$(jq -er '.base_sha' <<< "$pr")"
+        echo "Checking PR $pr_number: $base_sha...$HEAD_SHA"
+        echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
+        echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+
+    - name: Check if e2e is required
+      id: check
+      if: steps.pr.outputs.pr_number != ''
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
       shell: python3 {0}
       run: |
         import json
@@ -591,23 +623,7 @@ jobs:
             ).stdout.strip()
 
         repo = os.environ["REPO"]
-        head_sha = os.environ["HEAD_SHA"]
-        head_owner, _ = os.environ["HEAD_REPOSITORY"].split("/", 1)
-        head_branch = os.environ["HEAD_BRANCH"]
-
-        # A fork commit is not a commit of this repository, so searching
-        # commits here returns no pull request. List pull requests from
-        # that fork branch and keep the one with this head. The same SHA
-        # is the same content, so the first result is enough.
-        pr_number = gh(
-            f"repos/{repo}/pulls?state=open&head={head_owner}:{head_branch}",
-            "--jq", "[.[] | select(.head.sha == env.HEAD_SHA) | .number][0]",
-        )
-        if not pr_number:
-            sys.exit(f"::error::no pull request for {head_sha}")
-
-        print(f"pull request: {pr_number}")
-        print(f"head: {head_sha}")
+        pr_number = os.environ["PR_NUMBER"]
 
         changed_files = int(gh(f"repos/{repo}/pulls/{pr_number}", "--jq", ".changed_files"))
         if changed_files == 0:
