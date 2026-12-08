@@ -1519,15 +1519,12 @@ func (v *VRGInstance) updateVGRCVolumeHandlesForRestore(vgrc *volrep.VolumeGroup
 				continue
 			}
 
-			if pvMapping.DestinationVolumeHandle == "" {
-				return fmt.Errorf("destination volume ID is empty for VGRC %s, PV %s, volumeHandle %s",
-					vgrc.Name, pvMapping.Name, handle)
+			if pvMapping.DestinationVolumeHandle != "" {
+				v.log.V(1).Info("Set VGRC volume handle from destination handle",
+					"VGRC", vgrc.Name, "handle", pvMapping.DestinationVolumeHandle)
+
+				vgrc.Spec.Source.VolumeHandles[i] = pvMapping.DestinationVolumeHandle
 			}
-
-			v.log.V(1).Info("Set VGRC volume handle from destination handle",
-				"VGRC", vgrc.Name, "handle", pvMapping.DestinationVolumeHandle)
-
-			vgrc.Spec.Source.VolumeHandles[i] = pvMapping.DestinationVolumeHandle
 
 			break
 		}
