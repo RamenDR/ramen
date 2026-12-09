@@ -845,10 +845,6 @@ func (v *VRGInstance) updateSyncPVCs(pvcList *corev1.PersistentVolumeClaimList) 
 		return err
 	}
 
-	if err := v.rejectOffloadedPVCsWithoutPeers(pvcList); err != nil {
-		return err
-	}
-
 	v.volRepPVCs = make([]corev1.PersistentVolumeClaim, len(pvcList.Items))
 	total := copy(v.volRepPVCs, pvcList.Items)
 
