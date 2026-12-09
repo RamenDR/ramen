@@ -827,11 +827,6 @@ func (v *VRGInstance) updatePVCList() error {
 }
 
 func (v *VRGInstance) updateSyncPVCs(pvcList *corev1.PersistentVolumeClaimList) error {
-	err := v.validateSyncPVCs(pvcList)
-	if err != nil {
-		return err
-	}
-
 	peerClasses := []ramendrv1alpha1.PeerClass{}
 	if v.instance.Spec.Sync != nil {
 		peerClasses = v.instance.Spec.Sync.PeerClasses
@@ -844,6 +839,10 @@ func (v *VRGInstance) updateSyncPVCs(pvcList *corev1.PersistentVolumeClaimList) 
 
 	if offloaded {
 		return v.processGloballyOffloadedPVCs(pvcList, peerClasses)
+	}
+
+	if err := v.validateSyncPVCs(pvcList); err != nil {
+		return err
 	}
 
 	if err := v.rejectOffloadedPVCsWithoutPeers(pvcList); err != nil {
