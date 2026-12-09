@@ -40,34 +40,6 @@ func (v *VRGInstance) pvcIsOffloaded(pvc *corev1.PersistentVolumeClaim) bool {
 	return util.HasLabel(storageClass, StorageOffloadedLabel)
 }
 
-// rejectOffloadedPVCsWithoutPeers errors for an offloaded PVC with no peer class, which would
-// otherwise be reported protected with no VolumeGroupReplication. A StorageClass that cannot be
-// read is an error too, because offloaded storage cannot be ruled out.
-func (v *VRGInstance) rejectOffloadedPVCsWithoutPeers(pvcList *corev1.PersistentVolumeClaimList) error {
-	for idx := range pvcList.Items {
-		pvc := &pvcList.Items[idx]
-
-		// Offloaded is a StorageClass label, so a PVC without a class name cannot be offloaded.
-		if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName == "" {
-			continue
-		}
-
-		storageClass, err := v.getStorageClass(pvc)
-		if err != nil {
-			return err
-		}
-
-		if !util.HasLabel(storageClass, StorageOffloadedLabel) {
-			continue
-		}
-
-		return fmt.Errorf("PVC (%s/%s) uses offloaded storage but the VolumeReplicationGroup has no peer classes",
-			pvc.GetNamespace(), pvc.GetName())
-	}
-
-	return nil
-}
-
 // isNonOffloadedSync reports whether the VRG is sync and the storage is not offloaded.
 // That case needs no VolumeReplication, VolumeGroupReplication or PV rewrite.
 // A VRG with both Spec.Async and Spec.Sync set takes the async path.
@@ -166,10 +138,6 @@ func (v *VRGInstance) processOffloadedPVCs(
 	pvcList *corev1.PersistentVolumeClaimList,
 	peerClasses []ramendrv1alpha1.PeerClass,
 ) (bool, error) {
-	if len(peerClasses) == 0 {
-		return false, nil
-	}
-
 	offloaded, err := v.countOffloadedPVCs(pvcList, peerClasses)
 	if err != nil {
 		return false, err
@@ -189,9 +157,19 @@ func (v *VRGInstance) countOffloadedPVCs(
 	peerClasses []ramendrv1alpha1.PeerClass,
 ) (bool, error) {
 	offloadedCount := 0
+	examinedCount := 0
 
 	for idx := range pvcList.Items {
 		pvc := &pvcList.Items[idx]
+
+		// Offloaded is a StorageClass label, so a PVC without a class name cannot be offloaded. Count
+		// it as examined and not offloaded, so it still trips the mix check below if the rest of the
+		// list is offloaded, instead of silently reaching labelAndAssignOffloadedPVCs afterward.
+		if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName == "" {
+			examinedCount++
+
+			continue
+		}
 
 		storageClass, err := v.getStorageClass(pvc)
 		if err != nil {
@@ -217,12 +195,14 @@ func (v *VRGInstance) countOffloadedPVCs(
 			)
 		}
 
+		examinedCount++
+
 		if pvcOffloadedBySC {
 			offloadedCount++
 		}
 	}
 
-	if offloadedCount != 0 && offloadedCount != len(pvcList.Items) {
+	if offloadedCount != 0 && offloadedCount != examinedCount {
 		return false, fmt.Errorf("invalid list of PVCs to protect, found a mix of offloaded and non-offloaded PVCs")
 	}
 

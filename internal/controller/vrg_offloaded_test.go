@@ -401,7 +401,9 @@ var _ = Describe("processOffloadedPVCs", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(Equal(want))
 		},
-		Entry("an empty peer list is not offloaded", true, nil, false, ""),
+		Entry("a non-offloaded StorageClass with no peers is not offloaded", false, nil, false, ""),
+		Entry("an offloaded StorageClass with no peers errors",
+			true, nil, false, "mismatched peerClass offload support"),
 		Entry("a non-offloaded peer stays not offloaded",
 			false, []ramendrv1alpha1.PeerClass{{
 				StorageClassName:   offloadedTestSCName,
@@ -432,6 +434,52 @@ var _ = Describe("processOffloadedPVCs", func() {
 			}},
 			false, "mismatched peerClass offload support"),
 	)
+
+	DescribeTable("handles a PVC the StorageClass cannot classify",
+		func(noSC, noSCName bool, wantErr string) {
+			pvc := offloadedTestPVC()
+			if noSCName {
+				pvc.Spec.StorageClassName = nil
+			}
+
+			pvcList := &corev1.PersistentVolumeClaimList{Items: []corev1.PersistentVolumeClaim{*pvc}}
+
+			var objects []client.Object
+			if !noSC {
+				objects = []client.Object{offloadedTestStorageClass(true)}
+			}
+
+			v := offloadedTestVRG(nil, objects...)
+
+			_, err := v.processOffloadedPVCs(pvcList, nil)
+			if wantErr != "" {
+				Expect(err).To(MatchError(ContainSubstring(wantErr)))
+
+				return
+			}
+
+			Expect(err).NotTo(HaveOccurred())
+		},
+		Entry("a named StorageClass that cannot be read is an error", true, false, "failed to get the storageclass"),
+		Entry("a PVC without a StorageClass name is skipped", true, true, ""),
+	)
+
+	// A PVC without a StorageClass name is tolerated on its own, but still counts toward the mix
+	// check so it can't ride along unflagged next to a genuinely offloaded PVC.
+	It("rejects a mix of a no-name PVC and an offloaded PVC", func() {
+		noNamePVC := offloadedTestPVC()
+		noNamePVC.Name = "no-name-pvc"
+		noNamePVC.Spec.StorageClassName = nil
+
+		mixedList := &corev1.PersistentVolumeClaimList{
+			Items: []corev1.PersistentVolumeClaim{*noNamePVC, *offloadedTestPVC()},
+		}
+
+		v := offloadedTestVRG(nil, offloadedTestStorageClass(true))
+
+		_, err := v.processOffloadedPVCs(mixedList, []ramendrv1alpha1.PeerClass{peer()})
+		Expect(err).To(MatchError(ContainSubstring("mix of offloaded and non-offloaded PVCs")))
+	})
 
 	// A StorageClass with no offloaded label falls back to a storageID match, so a same-name
 	// peerClass that disagrees is still caught as a mismatch instead of letting the PVC through
@@ -502,42 +550,7 @@ var _ = Describe("processOffloadedPVCs", func() {
 	})
 })
 
-// rejectOffloadedPVCsWithoutPeers covers a sync VolumeReplicationGroup that did not take the
-// offloaded path. Nothing creates a VolumeGroupReplication there, so the PVC must not be accepted.
-var _ = Describe("rejectOffloadedPVCsWithoutPeers", func() {
-	DescribeTable("validates the PVCs of a sync VRG",
-		func(offloaded, noSC, noSCName bool, wantErr string) {
-			pvc := offloadedTestPVC()
-			if noSCName {
-				pvc.Spec.StorageClassName = nil
-			}
-
-			pvcList := &corev1.PersistentVolumeClaimList{Items: []corev1.PersistentVolumeClaim{*pvc}}
-
-			objects := []client.Object{offloadedTestStorageClass(offloaded)}
-			if noSC {
-				objects = nil
-			}
-
-			v := offloadedTestVRG(nil, objects...)
-			v.instance.Spec.Sync = &ramendrv1alpha1.VRGSyncSpec{}
-
-			err := v.updateSyncPVCs(pvcList)
-			if wantErr != "" {
-				Expect(err).To(MatchError(ContainSubstring(wantErr)))
-
-				return
-			}
-
-			Expect(err).NotTo(HaveOccurred())
-		},
-		Entry("an offloaded PVC is rejected", true, false, false, "has no peer classes"),
-		Entry("a non-offloaded PVC is accepted", false, false, false, ""),
-		Entry("a named StorageClass that cannot be read is an error",
-			false, true, false, "failed to get the storageclass"),
-		Entry("a PVC without a StorageClass name is accepted", false, true, true, ""),
-	)
-
+var _ = Describe("updateSyncPVCs", func() {
 	// updateSyncPVCs classifies offloaded PVCs before validateSyncPVCs runs, so a stale
 	// storageID in the peerClass (see processOffloadedPVCs above) never reaches the
 	// non-offloaded storageID check.
