@@ -378,17 +378,18 @@ var _ = Describe("selectOffloadedVGRClass", func() {
 var _ = Describe("processOffloadedPVCs", func() {
 	pvcList := &corev1.PersistentVolumeClaimList{Items: []corev1.PersistentVolumeClaim{*offloadedTestPVC()}}
 
-	peer := func(offloaded bool) ramendrv1alpha1.PeerClass {
+	peer := func() ramendrv1alpha1.PeerClass {
 		return ramendrv1alpha1.PeerClass{
-			StorageClassName: offloadedTestSCName,
-			StorageID:        []string{offloadedTestStorageID},
-			Offloaded:        offloaded,
+			StorageClassName:   offloadedTestSCName,
+			StorageID:          []string{offloadedTestStorageID},
+			GroupReplicationID: offloadedTestGroupID,
+			Offloaded:          true,
 		}
 	}
 
 	DescribeTable("compares the peer classes with the StorageClass",
 		func(offloaded bool, peers []ramendrv1alpha1.PeerClass, want bool, wantErr string) {
-			v := offloadedTestVRG(nil, offloadedTestStorageClass(offloaded))
+			v := offloadedTestVRG(nil, offloadedTestStorageClass(offloaded), offloadedTestPVC())
 
 			got, err := v.processOffloadedPVCs(pvcList, peers)
 			if wantErr != "" {
@@ -402,10 +403,103 @@ var _ = Describe("processOffloadedPVCs", func() {
 		},
 		Entry("an empty peer list is not offloaded", true, nil, false, ""),
 		Entry("a non-offloaded peer stays not offloaded",
-			false, []ramendrv1alpha1.PeerClass{peer(false)}, false, ""),
+			false, []ramendrv1alpha1.PeerClass{{
+				StorageClassName:   offloadedTestSCName,
+				StorageID:          []string{offloadedTestStorageID},
+				GroupReplicationID: offloadedTestGroupID,
+				Offloaded:          false,
+			}}, false, ""),
 		Entry("the peer and the storage class must agree",
-			false, []ramendrv1alpha1.PeerClass{peer(true)}, false, "mismatched peerClass offload support"),
+			false, []ramendrv1alpha1.PeerClass{peer()}, false, "mismatched peerClass offload support"),
+		// peerClass.StorageID is the peer cluster's value, not this cluster's own: for offloaded
+		// storage these differ by design, with or without a hub recovery.
+		Entry("a differing peer storageID still matches on groupReplicationID",
+			true,
+			[]ramendrv1alpha1.PeerClass{{
+				StorageClassName:   offloadedTestSCName,
+				StorageID:          []string{"XXX-" + offloadedTestStorageID},
+				GroupReplicationID: offloadedTestGroupID,
+				Offloaded:          true,
+			}},
+			true, ""),
+		Entry("a differing groupReplicationID is not a match",
+			true,
+			[]ramendrv1alpha1.PeerClass{{
+				StorageClassName:   offloadedTestSCName,
+				StorageID:          []string{offloadedTestStorageID},
+				GroupReplicationID: "grid-2",
+				Offloaded:          true,
+			}},
+			false, "mismatched peerClass offload support"),
 	)
+
+	// A StorageClass with no offloaded label falls back to a storageID match, so a same-name
+	// peerClass that disagrees is still caught as a mismatch instead of letting the PVC through
+	// as non-offloaded.
+	It("rejects a StorageClass that lost its offloaded and groupReplicationID labels but matches a peer's storageID",
+		func() {
+			sc := &storagev1.StorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   offloadedTestSCName,
+					Labels: map[string]string{StorageIDLabel: offloadedTestStorageID},
+				},
+				Provisioner: offloadedTestProvisioner,
+			}
+			v := offloadedTestVRG(nil, sc, offloadedTestPVC())
+
+			_, err := v.processOffloadedPVCs(pvcList, []ramendrv1alpha1.PeerClass{peer()})
+			Expect(err).To(MatchError(ContainSubstring("mismatched peerClass offload support")))
+		})
+
+	// The fallback applies whether or not the StorageClass keeps a groupReplicationID label: only
+	// the missing offloaded label gates it, not the groupReplicationID value or its absence.
+	It("rejects a non-offloaded StorageClass with a differing groupReplicationID but matching storageID",
+		func() {
+			sc := &storagev1.StorageClass{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: offloadedTestSCName,
+					Labels: map[string]string{
+						StorageIDLabel:          offloadedTestStorageID,
+						GroupReplicationIDLabel: "grid-2",
+					},
+				},
+				Provisioner: offloadedTestProvisioner,
+			}
+			v := offloadedTestVRG(nil, sc, offloadedTestPVC())
+
+			_, err := v.processOffloadedPVCs(pvcList, []ramendrv1alpha1.PeerClass{peer()})
+			Expect(err).To(MatchError(ContainSubstring("mismatched peerClass offload support")))
+		})
+
+	// An offloaded StorageClass is matched by groupReplicationID, but storageID is still required
+	// to be present: its absence is a misconfiguration regardless of how we match.
+	It("rejects an offloaded StorageClass missing its storageID label", func() {
+		sc := &storagev1.StorageClass{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   offloadedTestSCName,
+				Labels: map[string]string{StorageOffloadedLabel: "", GroupReplicationIDLabel: offloadedTestGroupID},
+			},
+			Provisioner: offloadedTestProvisioner,
+		}
+		v := offloadedTestVRG(nil, sc, offloadedTestPVC())
+
+		_, err := v.processOffloadedPVCs(pvcList, []ramendrv1alpha1.PeerClass{peer()})
+		Expect(err).To(MatchError(ContainSubstring("missing " + StorageIDLabel + " label")))
+	})
+
+	It("rejects an offloaded StorageClass missing its groupReplicationID label", func() {
+		sc := &storagev1.StorageClass{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   offloadedTestSCName,
+				Labels: map[string]string{StorageOffloadedLabel: "", StorageIDLabel: offloadedTestStorageID},
+			},
+			Provisioner: offloadedTestProvisioner,
+		}
+		v := offloadedTestVRG(nil, sc, offloadedTestPVC())
+
+		_, err := v.processOffloadedPVCs(pvcList, []ramendrv1alpha1.PeerClass{peer()})
+		Expect(err).To(MatchError(ContainSubstring("missing " + GroupReplicationIDLabel + " label")))
+	})
 })
 
 // rejectOffloadedPVCsWithoutPeers covers a sync VolumeReplicationGroup that did not take the
@@ -443,6 +537,26 @@ var _ = Describe("rejectOffloadedPVCsWithoutPeers", func() {
 			false, true, false, "failed to get the storageclass"),
 		Entry("a PVC without a StorageClass name is accepted", false, true, true, ""),
 	)
+
+	// updateSyncPVCs classifies offloaded PVCs before validateSyncPVCs runs, so a stale
+	// storageID in the peerClass (see processOffloadedPVCs above) never reaches the
+	// non-offloaded storageID check.
+	It("accepts a stale peerClass storageID for an offloaded sync PVC", func() {
+		pvc := offloadedTestPVC()
+		pvcList := &corev1.PersistentVolumeClaimList{Items: []corev1.PersistentVolumeClaim{*pvc}}
+
+		v := offloadedTestVRG(nil, offloadedTestStorageClass(true), offloadedTestPVC())
+		v.instance.Spec.Sync = &ramendrv1alpha1.VRGSyncSpec{
+			PeerClasses: []ramendrv1alpha1.PeerClass{{
+				StorageClassName:   offloadedTestSCName,
+				StorageID:          []string{"XXX-" + offloadedTestStorageID},
+				GroupReplicationID: offloadedTestGroupID,
+				Offloaded:          true,
+			}},
+		}
+
+		Expect(v.updateSyncPVCs(pvcList)).To(Succeed())
+	})
 })
 
 var _ = Describe("VRG restore for sync", func() {
