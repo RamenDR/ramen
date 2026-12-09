@@ -22,20 +22,10 @@ import (
 	"github.com/ramendr/ramen/internal/controller/util"
 )
 
-func isOffloadedByPeerClass(scName, sID string, peerClass *ramendrv1alpha1.PeerClass) bool {
-	if scName != peerClass.StorageClassName {
-		return false
-	}
-
-	if !slices.Contains(peerClass.StorageID, sID) {
-		return false
-	}
-
-	if !peerClass.Offloaded {
-		return false
-	}
-
-	return true
+// isOffloadedByPeerClass reports whether peerClass records scName as offloaded storage, matched by
+// idMatches: groupReplicationID when the StorageClass carries the offloaded label, storageID otherwise.
+func isOffloadedByPeerClass(scName string, peerClass *ramendrv1alpha1.PeerClass, idMatches bool) bool {
+	return scName == peerClass.StorageClassName && peerClass.Offloaded && idMatches
 }
 
 func (v *VRGInstance) pvcIsOffloaded(pvc *corev1.PersistentVolumeClaim) bool {
@@ -103,14 +93,42 @@ func (v *VRGInstance) pvStorageIsOffloaded(pv *corev1.PersistentVolume) (bool, e
 func (v *VRGInstance) isOffloadedByPeerClasses(
 	sc *storagev1.StorageClass, peerClasses []ramendrv1alpha1.PeerClass,
 ) (bool, error) {
-	if !util.HasLabel(sc, StorageIDLabel) {
-		return false, fmt.Errorf("missing %s label in StorageClass (%s)", StorageIDLabel, sc.GetName())
+	if util.HasLabel(sc, StorageOffloadedLabel) {
+		return matchOffloadedSCToPeers(sc, peerClasses)
 	}
 
-	sID := sc.GetLabels()[StorageIDLabel]
+	// sc has no offloaded label: fall back to storageID so a same-name peerClass still claiming
+	// it as offloaded isn't missed, no matter why that label is absent on sc.
+	if sID, ok := sc.GetLabels()[StorageIDLabel]; ok {
+		for idx := range peerClasses {
+			pc := &peerClasses[idx]
+			if isOffloadedByPeerClass(sc.GetName(), pc, slices.Contains(pc.StorageID, sID)) {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
+}
+
+// matchOffloadedSCToPeers matches an offloaded StorageClass by groupReplicationID: it names the
+// same storage on both clusters and survives a relabel, unlike storageID, which is per cluster and
+// corrected under us whenever the peer cluster relabels. storageID is still required to be present,
+// since an offloaded StorageClass missing it is a misconfiguration regardless of how we match.
+func matchOffloadedSCToPeers(sc *storagev1.StorageClass, peerClasses []ramendrv1alpha1.PeerClass) (bool, error) {
+	grID, ok := sc.GetLabels()[GroupReplicationIDLabel]
+	if !ok {
+		return false, fmt.Errorf("missing %s label in offloaded StorageClass (%s)",
+			GroupReplicationIDLabel, sc.GetName())
+	}
+
+	if !util.HasLabel(sc, StorageIDLabel) {
+		return false, fmt.Errorf("missing %s label in offloaded StorageClass (%s)", StorageIDLabel, sc.GetName())
+	}
 
 	for idx := range peerClasses {
-		if isOffloadedByPeerClass(sc.GetName(), sID, &peerClasses[idx]) {
+		pc := &peerClasses[idx]
+		if isOffloadedByPeerClass(sc.GetName(), pc, grID == pc.GroupReplicationID) {
 			return true, nil
 		}
 	}
