@@ -144,8 +144,6 @@ func (v *VRGInstance) hasGlobalPeerClass(peerClasses []ramendrv1alpha1.PeerClass
 
 // processOffloadedPVCs ensures either all PVCs for the VRG are offloaded, or none are. IF all are offloaded then
 // the VR PVC list is updated with the PVC list
-//
-//nolint:gocognit,cyclop,funlen
 func (v *VRGInstance) processOffloadedPVCs(
 	pvcList *corev1.PersistentVolumeClaimList,
 	peerClasses []ramendrv1alpha1.PeerClass,
@@ -154,7 +152,25 @@ func (v *VRGInstance) processOffloadedPVCs(
 		return false, nil
 	}
 
-	offloaded := false
+	offloaded, err := v.countOffloadedPVCs(pvcList, peerClasses)
+	if err != nil {
+		return false, err
+	}
+
+	if !offloaded {
+		return offloaded, nil
+	}
+
+	return offloaded, v.labelAndAssignOffloadedPVCs(pvcList)
+}
+
+// countOffloadedPVCs checks that every PVC agrees with its peerClasses on offload support, and
+// that they're either all offloaded or none are.
+func (v *VRGInstance) countOffloadedPVCs(
+	pvcList *corev1.PersistentVolumeClaimList,
+	peerClasses []ramendrv1alpha1.PeerClass,
+) (bool, error) {
+	offloadedCount := 0
 
 	for idx := range pvcList.Items {
 		pvc := &pvcList.Items[idx]
@@ -183,30 +199,26 @@ func (v *VRGInstance) processOffloadedPVCs(
 			)
 		}
 
-		if idx == 0 {
-			if pvcOffloadedBySC {
-				offloaded = true
-			}
-
-			continue
+		if pvcOffloadedBySC {
+			offloadedCount++
 		}
+	}
 
-		if pvcOffloadedBySC == offloaded {
-			continue
-		}
-
+	if offloadedCount != 0 && offloadedCount != len(pvcList.Items) {
 		return false, fmt.Errorf("invalid list of PVCs to protect, found a mix of offloaded and non-offloaded PVCs")
 	}
 
-	if !offloaded {
-		return offloaded, nil
-	}
+	return offloadedCount > 0, nil
+}
 
+// labelAndAssignOffloadedPVCs labels offloaded PVCs for consistency group replication and
+// records them as the VolumeReplication PVC list.
+func (v *VRGInstance) labelAndAssignOffloadedPVCs(pvcList *corev1.PersistentVolumeClaimList) error {
 	for idx := range pvcList.Items {
 		pvc := &pvcList.Items[idx]
 
 		if err := v.addVolRepConsistencyGroupLabel(pvc); err != nil {
-			return offloaded, fmt.Errorf("failed to label offloaded PVC %s/%s for consistency group (%w)",
+			return fmt.Errorf("failed to label offloaded PVC %s/%s for consistency group (%w)",
 				pvc.GetNamespace(), pvc.GetName(), err)
 		}
 	}
@@ -216,7 +228,7 @@ func (v *VRGInstance) processOffloadedPVCs(
 
 	v.log.Info(fmt.Sprintf("Found %d PVCs targeted for offloaded protection", len(v.volRepPVCs)))
 
-	return offloaded, nil
+	return nil
 }
 
 // processGloballyOffloadedPVCs validates that all offloaded PVCs in the list are
