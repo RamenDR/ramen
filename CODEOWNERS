@@ -37,3 +37,8 @@
 /docs/e2e.md                    @nirs @parikshithb @raghavendra-talur
 /docs/testing.md                @nirs @parikshithb @raghavendra-talur
 /docs/user-quick-start.md       @nirs @parikshithb @raghavendra-talur
+
+# Virtual machines (KubeVirt)
+/internal/controller/util/vm_util.go   @pruthvitd @raghavendra-talur
+/internal/controller/vrg_staticip*.go  @pruthvitd @raghavendra-talur
+/internal/controller/core/recipes.go   @pruthvitd @raghavendra-talur
