@@ -3038,7 +3038,16 @@ func (v *VRGInstance) isNamespaceScopedVMProtection() bool {
 	}
 
 	kop := v.instance.Spec.KubeObjectProtection
+	if kop == nil || kop.KubeObjectSelector == nil || kop.RecipeRef != nil {
+		return false
+	}
 
-	return kop != nil && kop.KubeObjectSelector != nil &&
-		v.instance.Spec.KubeObjectProtection.RecipeRef == nil
+	found, err := util.VMExistsMatchingSelector(v.ctx, v.reconciler.Client, kop.KubeObjectSelector, *namespaces)
+	if err != nil {
+		v.log.Error(err, "Failed to list VMs for namespace-scoped VM protection check")
+
+		return false
+	}
+
+	return found
 }
