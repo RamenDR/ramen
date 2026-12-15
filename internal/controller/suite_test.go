@@ -276,6 +276,7 @@ var _ = BeforeSuite(func() {
 	}
 	ramenConfig.DrClusterOperator.DeploymentAutomationEnabled = true
 	ramenConfig.DrClusterOperator.S3SecretDistributionEnabled = true
+	ramenConfig.RecipeOperator.DeploymentAutomationEnabled = true
 	ramenConfig.MultiNamespace.FeatureEnabled = true
 	configMapCreate(ramenConfig)
 	DeferCleanup(configMapDelete)

@@ -134,6 +134,7 @@ var _ = Describe("DRClusterMModeTests", Ordered, func() {
 		}
 		ramenConfig.DrClusterOperator.DeploymentAutomationEnabled = true
 		ramenConfig.DrClusterOperator.S3SecretDistributionEnabled = true
+		ramenConfig.RecipeOperator.DeploymentAutomationEnabled = true
 		configMap, err := ramencontrollers.ConfigMapNew(
 			ramenNamespace,
 			ramencontrollers.HubOperatorConfigMapName,

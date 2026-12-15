@@ -84,6 +84,69 @@ func TestApplyDrClusterOperatorFromSubscription(t *testing.T) {
 	}
 }
 
+func TestApplyRecipeOperatorFromSubscription(t *testing.T) {
+	tests := []struct {
+		name        string
+		namespace   string
+		pkg         string
+		startingCSV string
+		currentCSV  string
+	}{
+		{
+			name:        "upstream",
+			namespace:   "ramen-system",
+			pkg:         "ramen-hub-operator",
+			startingCSV: "ramen-hub-operator.v0.0.1",
+			currentCSV:  "ramen-hub-operator.v0.1.0",
+		},
+		{
+			name:        "upstream without current CSV",
+			namespace:   "ramen-system",
+			pkg:         "ramen-hub-operator",
+			startingCSV: "ramen-hub-operator.v0.1.0",
+		},
+		{
+			name:        "openshift",
+			namespace:   openshiftOperatorsNamespace,
+			pkg:         "odr-hub-operator",
+			startingCSV: "odr-hub-operator.v4.20.0",
+			currentCSV:  "odr-hub-operator.v4.20.1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sub := &operatorsv1alpha1.Subscription{
+				ObjectMeta: metav1.ObjectMeta{Namespace: tt.namespace},
+				Spec: &operatorsv1alpha1.SubscriptionSpec{
+					Package:                tt.pkg,
+					Channel:                "alpha",
+					CatalogSource:          "ramen-catalog",
+					CatalogSourceNamespace: "olm",
+					StartingCSV:            tt.startingCSV,
+				},
+				Status: operatorsv1alpha1.SubscriptionStatus{CurrentCSV: tt.currentCSV},
+			}
+			cfg := &ramendrv1alpha1.RamenConfig{}
+
+			applyRecipeOperatorFromSubscription(sub, cfg)
+
+			ro := cfg.RecipeOperator
+			if ro.ChannelName != "alpha" || ro.CatalogSourceName != "ramen-catalog" ||
+				ro.CatalogSourceNamespaceName != "olm" {
+				t.Errorf("channel/catalog not copied from subscription: %+v", ro)
+			}
+		})
+	}
+}
+
+func TestDefaultRamenConfigRecipeOperatorDeploymentAutomationEnabled(t *testing.T) {
+	cfg := DefaultRamenConfig(ramendrv1alpha1.DRHubType)
+	if !cfg.RecipeOperator.DeploymentAutomationEnabled {
+		t.Errorf("RecipeOperator.DeploymentAutomationEnabled default = false, want true")
+	}
+}
+
 func TestAppliedManifestWorkEvictionGracePeriodOrDefault(t *testing.T) {
 	tests := []struct {
 		name       string
