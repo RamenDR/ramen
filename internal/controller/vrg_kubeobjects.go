@@ -84,7 +84,18 @@ func (v *VRGInstance) kubeObjectsProtectPrimary(result *ctrl.Result) {
 		return
 	}
 
+	// Safely update BSLs to ReadWrite mode, respecting sync safety checks.
+	// This handles BSLs that are ready to transition to Primary (synced or no sync needed).
+	// BSLs requiring sync will be handled per-backup by ensureBSLReadyForPrimaryBackup().
+	v.ensureBSLsPrimaryBestEffort()
 	v.kubeObjectsProtect(result)
+}
+
+// ensureBSLsPrimaryBestEffort is a thin wrapper around veleroreq.UpdateBSLsToPrimaryBestEffort,
+// which does the actual Velero BSL promotion (with sync safety checks).
+func (v *VRGInstance) ensureBSLsPrimaryBestEffort() {
+	veleroreq.UpdateBSLsToPrimaryBestEffort(
+		v.ctx, v.reconciler.Client, v.log, v.veleroNamespaceName(), util.OwnerLabels(v.instance))
 }
 
 func (v *VRGInstance) kubeObjectsProtect(
@@ -517,14 +528,17 @@ func (v *VRGInstance) executeCaptureSteps(result *ctrl.Result, pathName, capture
 
 // kubeObjectsStorageLocation returns the location in this S3 store where kube
 // objects protect and recover requests are kept under keyPrefix.
-func (s s3StoreAccessor) kubeObjectsStorageLocation(keyPrefix string) kubeobjects.StorageLocation {
+func (s s3StoreAccessor) kubeObjectsStorageLocation(keyPrefix string,
+	replicationState string,
+) kubeobjects.StorageLocation {
 	return kubeobjects.StorageLocation{
-		S3URL:          s.S3CompatibleEndpoint,
-		Bucket:         s.S3Bucket,
-		Region:         s.S3Region,
-		KeyPrefix:      keyPrefix,
-		SecretKeyRef:   s.VeleroNamespaceSecretKeyRef,
-		CACertificates: s.CACertificates,
+		S3URL:            s.S3CompatibleEndpoint,
+		Bucket:           s.S3Bucket,
+		Region:           s.S3Region,
+		KeyPrefix:        keyPrefix,
+		SecretKeyRef:     s.VeleroNamespaceSecretKeyRef,
+		CACertificates:   s.CACertificates,
+		ReplicationState: replicationState,
 	}
 }
 
@@ -579,7 +593,7 @@ func (v *VRGInstance) createCaptureRequest(
 
 	if _, err := v.reconciler.kubeObjects.ProtectRequestCreate(
 		v.ctx, v.reconciler.Client, v.log,
-		s3StoreAccessor.kubeObjectsStorageLocation(pathName),
+		s3StoreAccessor.kubeObjectsStorageLocation(pathName, string(v.instance.Spec.ReplicationState)),
 		captureSpec, veleroNamespaceName, requestName,
 		labels, annotations,
 	); err != nil {
@@ -895,7 +909,7 @@ func (v *VRGInstance) getRecoverOrProtectRequest(
 
 			return v.reconciler.kubeObjects.RecoverRequestCreate(
 				v.ctx, v.reconciler.Client, v.log,
-				s3StoreAccessor.kubeObjectsStorageLocation(pathName),
+				s3StoreAccessor.kubeObjectsStorageLocation(pathName, string(v.instance.Spec.ReplicationState)),
 				recoverGroup, v.veleroNamespaceName(),
 				captureName, captureRequest,
 				recoverName,
@@ -1225,7 +1239,7 @@ func (v *VRGInstance) kubeObjectsProtectionDelete(result *ctrl.Result) error {
 	return nil
 }
 
-// cleanupVeleroBackupsForSecondary removes Velero Backup CRs owned by THIS specific VRG.
+// kubeObjectsCleanupBackupsForSecondary removes Velero Backup CRs owned by THIS specific VRG.
 // S3 backup data is preserved because:
 //  1. Ramen creates Backup CRs without finalizers
 //  2. BackupSyncPeriod is disabled in BSL config, so Velero doesn't add gc-finalizers
@@ -1237,7 +1251,7 @@ func (v *VRGInstance) kubeObjectsProtectionDelete(result *ctrl.Result) error {
 // during the transition to ensure CRs are removed.
 //
 // Applies to ALL discovered apps (vm-recipe, other kube object protection schemes).
-func (v *VRGInstance) cleanupVeleroBackupsForSecondary() error {
+func (v *VRGInstance) kubeObjectsCleanupBackupsForSecondary() error {
 	if v.kubeObjectProtectionDisabled("secondary-cleanup") {
 		return nil
 	}
@@ -1333,6 +1347,74 @@ func (v *VRGInstance) deleteVeleroBackups(backupList *velero.BackupList) error {
 	}
 
 	return nil
+}
+
+// ensureSecondaryKubeObjectProtectionState ensures BackupStorageLocation exists for secondary VRG to enable
+// Velero's backup-sync controller to sync backup CRs from S3. This allows the secondary
+// cluster to stay "warm" and ready for failover without actively performing restore operations.
+//
+// This function ensures ALL BSLs owned by this VRG are in ReadOnly mode with sync enabled,
+// including BSLs from previous capture cycles and recipe groups that may have been created
+// when this cluster was Primary.
+func (v *VRGInstance) ensureSecondaryKubeObjectProtectionState() error {
+	if v.kubeObjectProtectionDisabled("secondary-bsl") || len(v.s3StoreAccessors) == 0 {
+		return nil
+	}
+
+	// Update all existing BSLs owned by this VRG to ReadOnly mode
+	v.updateExistingBSLsToReadOnlyBestEffort()
+	// Ensure BSLs exist for current capture cycle
+	return v.ensureCurrentCycleBSLs()
+}
+
+// updateExistingBSLsToReadOnlyBestEffort is a thin wrapper around veleroreq.UpdateBSLsToReadOnly.
+func (v *VRGInstance) updateExistingBSLsToReadOnlyBestEffort() {
+	if err := veleroreq.UpdateBSLsToReadOnly(
+		v.ctx, v.reconciler.Client, v.log, v.veleroNamespaceName(), util.OwnerLabels(v.instance)); err != nil {
+		v.log.Error(err, "Failed to update existing BSLs to ReadOnly, continuing with current cycle")
+		// Don't fail - continue to ensure current cycle BSLs exist
+	}
+}
+
+func (v *VRGInstance) ensureCurrentCycleBSLs() error {
+	pathName, namePrefix := v.getSecondaryBSLPathAndPrefix()
+
+	veleroNS := v.veleroNamespaceName()
+	labels := util.OwnerLabels(v.instance)
+
+	// Create/update BSL for each S3 store accessor
+	for _, s3StoreAccessor := range v.s3StoreAccessors {
+		if err := v.createOrUpdateSecondaryBSL(
+			s3StoreAccessor, pathName, namePrefix, veleroNS, labels,
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (v *VRGInstance) getSecondaryBSLPathAndPrefix() (string, string) {
+	vrg := v.instance
+	captureToRecoverFrom := vrg.Status.KubeObjectProtection.CaptureToRecoverFrom
+
+	if captureToRecoverFrom == nil {
+		v.log.Error(nil, "Unexpected nil captureToRecoverFrom in getSecondaryBSLPathAndPrefix")
+
+		return "", ""
+	}
+
+	number := 1 - captureToRecoverFrom.Number
+	pathName, _, namePrefix := kubeObjectsCapturePathNamesAndNamePrefix(
+		vrg.Namespace, vrg.Name, number, v.reconciler.kubeObjects)
+
+	v.log.Info("Ensuring BSL exists for secondary VRG",
+		"vrgNamespace", vrg.GetNamespace(),
+		"vrgName", vrg.GetName(),
+		"veleroNamespace", v.veleroNamespaceName(),
+		"captureNumber", number)
+
+	return pathName, namePrefix
 }
 
 // mergeExcludedResources merges ConfigMap default exclusions with recipe-level exclusions.
@@ -1722,4 +1804,58 @@ func getRequestsStartTime(requests []kubeobjects.Request) metav1.Time {
 
 func (v *VRGInstance) protectedVMsCacheKey(protectedNamespace string) string {
 	return v.instance.Namespace + "/" + v.instance.Name + "/" + protectedNamespace
+}
+
+func (v *VRGInstance) createOrUpdateSecondaryBSL(
+	s3StoreAccessor s3StoreAccessor,
+	pathName, namePrefix, veleroNS string,
+	labels map[string]string,
+) error {
+	// Also update any group-specific BSLs from recipe workflows (e.g., "vm-backup")
+	// These may have been created when this cluster was Primary and need to be
+	// updated to ReadOnly mode now that it's Secondary.
+	if err := v.updateRecipeGroupBSLs(namePrefix, s3StoreAccessor, pathName, veleroNS, labels); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// createOrUpdateSingleBSL is a thin wrapper around veleroreq.CreateOrUpdateBSL, which does
+// the actual Velero BSL create/update.
+func (v *VRGInstance) createOrUpdateSingleBSL(
+	bslName, veleroNS string,
+	loc kubeobjects.StorageLocation,
+	labels map[string]string,
+) error {
+	return veleroreq.CreateOrUpdateBSL(v.ctx, v.reconciler.Client, v.log, bslName, veleroNS, loc, labels)
+}
+
+func (v *VRGInstance) updateRecipeGroupBSLs(
+	namePrefix string,
+	s3StoreAccessor s3StoreAccessor,
+	pathName, veleroNS string,
+	labels map[string]string,
+) error {
+	// Get recipe groups from workflow
+	if v.recipeElements.CaptureWorkflow == nil || len(v.recipeElements.CaptureWorkflow) == 0 {
+		return nil
+	}
+
+	loc := s3StoreAccessor.kubeObjectsStorageLocation(pathName, string(v.instance.Spec.ReplicationState))
+
+	for _, captureGroup := range v.recipeElements.CaptureWorkflow {
+		if captureGroup.IsHook {
+			continue
+		}
+
+		// Create BSL name with group name (e.g., "vm-backup")
+		groupBSLName := kubeObjectsCaptureName(namePrefix, captureGroup.Name, s3StoreAccessor.S3ProfileName)
+
+		if err := v.createOrUpdateSingleBSL(groupBSLName, veleroNS, loc, labels); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
