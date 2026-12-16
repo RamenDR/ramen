@@ -180,6 +180,14 @@ type RamenConfig struct {
 		Disabled bool `json:"disabled,omitempty"`
 		// Velero namespace input
 		VeleroNamespaceName string `json:"veleroNamespaceName,omitempty"`
+
+		// KubeVirtVeleroPluginImage is the kubevirt-velero-plugin image Ramen uses when
+		// patching a standalone (non-OADP) Velero Deployment to enable the plugin for
+		// VM workload protection. There is no built-in default: if the plugin isn't
+		// already installed and this is unset, Ramen reports an error instead of
+		// guessing an image/tag. Not needed when Velero is managed by OADP, which
+		// installs the plugin itself once "kubevirt" is added to its defaultPlugins.
+		KubeVirtVeleroPluginImage string `json:"kubeVirtVeleroPluginImage,omitempty"`
 	} `json:"kubeObjectProtection,omitempty"`
 
 	MultiNamespace struct {

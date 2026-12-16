@@ -96,12 +96,21 @@ rules:
   - apps
   resources:
   - daemonsets
-  - deployments
   - replicasets
   - statefulsets
   verbs:
   - get
   - list
+  - update
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - get
+  - list
+  - patch
   - update
   - watch
 - apiGroups:
@@ -323,6 +332,16 @@ rules:
   - multicluster.x-k8s.io
   resources:
   - serviceimports
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - oadp.openshift.io
+  resources:
+  - dataprotectionapplications
   verbs:
   - get
   - list
