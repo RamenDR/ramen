@@ -3099,15 +3099,22 @@ func (v *vrgTest) ensureVolumeGroupReplicationContentForTesting(vgrKey types.Nam
 			return err
 		}
 
-		if vgr.Spec.VolumeGroupReplicationContentName != contentName {
-			vgr.Spec.VolumeGroupReplicationContentName = contentName
-
-			return k8sClient.Update(context.TODO(), vgr)
+		if vgrWiredToContent(vgr, contentName) {
+			return nil
 		}
 
-		return nil
+		vgr.Spec.VolumeGroupReplicationContentName = contentName
+		vgr.Spec.VolumeReplicationName = vgr.Name
+
+		return k8sClient.Update(context.TODO(), vgr)
 	})
 	Expect(err).NotTo(HaveOccurred(), "ensure VGRC for VGR %s", vgrKey.String())
+}
+
+// vgrWiredToContent reports whether the VGR names the VGRC and a VolumeReplication. csi-addons sets
+// Spec.VolumeReplicationName only once the VGRC has a group handle, which the test VGRC always has.
+func vgrWiredToContent(vgr *volrep.VolumeGroupReplication, contentName string) bool {
+	return vgr.Spec.VolumeGroupReplicationContentName == contentName && vgr.Spec.VolumeReplicationName != ""
 }
 
 func (v *vrgTest) promoteVolReps() {
@@ -3275,6 +3282,25 @@ func (v *vrgTest) setVolGroupRepStatus(volGroupKey types.NamespacedName,
 			return err
 		}
 
+		// csi-addons lists the PVCs it selected into the group in the VGR status.
+		pvcSelector, err := metav1.LabelSelectorAsSelector(volGroup.Spec.Source.Selector)
+		if err != nil {
+			return err
+		}
+
+		pvcList := &corev1.PersistentVolumeClaimList{}
+
+		err = k8sClient.List(context.TODO(), pvcList, client.InNamespace(volGroup.Namespace),
+			client.MatchingLabelsSelector{Selector: pvcSelector})
+		if err != nil {
+			return err
+		}
+
+		pvcRefs := make([]corev1.LocalObjectReference, 0, len(pvcList.Items))
+		for idx := range pvcList.Items {
+			pvcRefs = append(pvcRefs, corev1.LocalObjectReference{Name: pvcList.Items[idx].Name})
+		}
+
 		volGroupRepStatus := volrep.VolumeGroupReplicationStatus{
 			VolumeReplicationStatus: volrep.VolumeReplicationStatus{
 				Conditions:         v.generateVRConditions(volGroup.Generation, options),
@@ -3282,6 +3308,7 @@ func (v *vrgTest) setVolGroupRepStatus(volGroupKey types.NamespacedName,
 				State:              volrep.PrimaryState,
 				Message:            "volume is marked primary",
 			},
+			PersistentVolumeClaimsRefList: pvcRefs,
 		}
 
 		if options.ValidatedFailed {
