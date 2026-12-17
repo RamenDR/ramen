@@ -862,7 +862,9 @@ func (v *VRGInstance) updateVGR(pvcs []*corev1.PersistentVolumeClaim,
 
 		log.Info("VolumeGroupReplication and VolumeReplicationGroup state match. Proceeding to status check")
 
-		return !requeue, v.checkVRStatus(pvcs, volRep, &volRep.Status.VolumeReplicationStatus), nil
+		requeueResult, ready := v.checkVGRStatusAndMembership(pvcs, volRep)
+
+		return requeueResult, ready, nil
 	}
 
 	volRep.Spec.ReplicationState = state
@@ -895,6 +897,82 @@ func (v *VRGInstance) updateVGR(pvcs []*corev1.PersistentVolumeClaim,
 	v.updatePVCsConditionsAfterStateChange(pvcs, state, "Updated VolumeGroupReplication resource")
 
 	return !requeue, false, nil
+}
+
+// vgrMembershipGateApplies reports whether VGR.status.persistentVolumeClaimsRefList can be trusted to decide
+// if a PVC is part of the volume group. csi-addons does not reconcile external (offloaded) VGRs, and global
+// VGRs are shared across VRGs, so their list is not authoritative. The gate is applied only to a running
+// Primary, as a Secondary or a deleted VRG tears the group down by design.
+func (v *VRGInstance) vgrMembershipGateApplies(vgr *volrep.VolumeGroupReplication) bool {
+	return !vgr.Spec.External &&
+		!v.hasGlobalVGRLabel() &&
+		!rmnutil.ResourceIsDeleted(v.instance) &&
+		v.instance.Spec.ReplicationState == ramendrv1alpha1.Primary
+}
+
+// splitPVCsByVGRMembership splits pvcs into those listed in VGR.status.persistentVolumeClaimsRefList
+// and those that are not. A PVC being deleted is reported as in the group, as csi-addons drops it from the
+// list by design and its unprotection is handled elsewhere.
+func splitPVCsByVGRMembership(pvcs []*corev1.PersistentVolumeClaim, vgr *volrep.VolumeGroupReplication,
+) (inGroup, notInGroup []*corev1.PersistentVolumeClaim) {
+	listed := make(map[string]struct{}, len(vgr.Status.PersistentVolumeClaimsRefList))
+	for _, ref := range vgr.Status.PersistentVolumeClaimsRefList {
+		listed[ref.Name] = struct{}{}
+	}
+
+	for _, pvc := range pvcs {
+		if _, ok := listed[pvc.Name]; ok || !pvc.GetDeletionTimestamp().IsZero() {
+			inGroup = append(inGroup, pvc)
+		} else {
+			notInGroup = append(notInGroup, pvc)
+		}
+	}
+
+	return inGroup, notInGroup
+}
+
+// checkVGRStatusAndMembership validates the VGR status for the PVCs that csi-addons lists as members of the
+// group. A PVC that is not listed is not replicated by the group, so it is reported as not ready and not
+// protected with no last sync information, regardless of the VGR Completed condition. Returns (requeue, ready).
+func (v *VRGInstance) checkVGRStatusAndMembership(pvcs []*corev1.PersistentVolumeClaim,
+	vgr *volrep.VolumeGroupReplication,
+) (bool, bool) {
+	const requeue = true
+
+	status := &vgr.Status.VolumeReplicationStatus
+
+	if !v.vgrMembershipGateApplies(vgr) {
+		return !requeue, v.checkVRStatus(pvcs, vgr, status)
+	}
+
+	inGroup, notInGroup := splitPVCsByVGRMembership(pvcs, vgr)
+	if len(notInGroup) == 0 {
+		return !requeue, v.checkVRStatus(pvcs, vgr, status)
+	}
+
+	v.updatePVCsNotInVolumeGroup(notInGroup, vgr.Name)
+
+	if len(inGroup) > 0 {
+		v.checkVRStatus(inGroup, vgr, status)
+	}
+
+	return requeue, false
+}
+
+// updatePVCsNotInVolumeGroup marks PVCs that are not listed in the VGR status as not ready and not protected,
+// and clears their last sync information.
+func (v *VRGInstance) updatePVCsNotInVolumeGroup(pvcs []*corev1.PersistentVolumeClaim, vgrName string) {
+	msg := fmt.Sprintf("NotInVolumeGroup: PVC is not listed in VolumeGroupReplication %s status, "+
+		"waiting for it to join the volume group", vgrName)
+
+	for idx := range pvcs {
+		pvc := pvcs[idx]
+
+		v.log.Info("PVC is not part of the VolumeGroupReplication status", "pvc", pvc.Name, "vgr", vgrName)
+		v.updatePVCDataReadyCondition(pvc.Namespace, pvc.Name, VRGConditionReasonProgressing, msg)
+		v.updatePVCDataProtectedCondition(pvc.Namespace, pvc.Name, VRGConditionReasonProgressing, msg)
+		v.updatePVCLastSyncCounters(pvc, nil)
+	}
 }
 
 // updatePVCsConditionsAfterStateChange updates PVC conditions after a VR or VGR Spec state change.
@@ -1169,6 +1247,10 @@ func (v *VRGInstance) annotateWithDestinationVolumeHandleForVolGroupRep(vrNamesp
 		return err
 	}
 
+	if err := vgrDestinationInfoPending(vgr); err != nil {
+		return err
+	}
+
 	available, err := v.destinationInfoAvailableOrSkip(vgr.Status.Conditions,
 		fmt.Sprintf("VGR %s", vgr.Name), pv.Name)
 	if err != nil {
@@ -1189,6 +1271,27 @@ func (v *VRGInstance) annotateWithDestinationVolumeHandleForVolGroupRep(vrNamesp
 	return v.findAndApplyPVMapping(&vgrc, &pv, vgr.Name)
 }
 
+// vgrDestinationInfoPending returns an error while csi-addons has not yet reconciled far enough that the absence
+// of the DestinationInfoAvailable condition can mean "the driver does not report destination info".
+//
+// A populated persistentVolumeClaimsRefList is not enough: csi-addons updates the list first and then returns
+// early while the VolumeGroupReplicationContent has no VolumeGroupReplicationHandle yet (the grouping window),
+// and the condition may not have been persisted by then. Spec.VolumeReplicationName is set only after the
+// handle exists, so an empty name still means pending even when the claim list is populated.
+// External VGRs are not reconciled by csi-addons and are never pending.
+func vgrDestinationInfoPending(vgr *volrep.VolumeGroupReplication) error {
+	if vgr.Spec.External ||
+		rmnutil.FindCondition(vgr.Status.Conditions, VRGConditionTypeDestinationInfoAvailable) != nil {
+		return nil
+	}
+
+	if vgr.Spec.VolumeReplicationName == "" {
+		return fmt.Errorf("VGR %s has not yet been reconciled for destination info", vgr.Name)
+	}
+
+	return nil
+}
+
 // annotateWithDestinationVolumeGroupHandle looks up the VolumeGroupReplication
 // and annotates the VGRC with the destination volume group handle if available.
 func (v *VRGInstance) annotateWithDestinationVolumeGroupHandle(vrNamespacedName types.NamespacedName) error {
@@ -1203,6 +1306,10 @@ func (v *VRGInstance) annotateWithDestinationVolumeGroupHandle(vrNamespacedName 
 		v.log.Info(fmt.Sprintf("failed to get VGR %s for volume group handle err %s",
 			vrNamespacedName.Name, err))
 
+		return err
+	}
+
+	if err := vgrDestinationInfoPending(vgr); err != nil {
 		return err
 	}
 
@@ -1508,26 +1615,50 @@ func (v *VRGInstance) cleanupVGRCForRestore(vgrc *volrep.VolumeGroupReplicationC
 }
 
 // updateVGRCVolumeHandlesForRestore replaces Spec.Source.VolumeHandles with
-// destination volume handles from Status.PersistentVolumeMappingList when present.
+// destination volume handles from Status.PersistentVolumeMappingList.
 // Mirrors cleanupPVForRestore rewriting PV Spec.CSI.VolumeHandle from the
-// destination-volume-handle annotation. No-op when mappings are missing
-// (e.g. destination info was not available at archive time).
+// destination-volume-handle annotation.
+//
+// No-op when no mapping carries a destination handle: the storage provider does not report destination info
+// (or it was not available at archive time), and source handles are used as is. When at least one mapping
+// carries a destination handle the provider does report it, so every source handle must resolve to one.
+// A source handle left in place would restore a volume that does not exist on this cluster, so the restore
+// fails and names the handles.
 func (v *VRGInstance) updateVGRCVolumeHandlesForRestore(vgrc *volrep.VolumeGroupReplicationContent) error {
-	for i, handle := range vgrc.Spec.Source.VolumeHandles {
-		for _, pvMapping := range vgrc.Status.PersistentVolumeMappingList {
-			if pvMapping.VolumeHandle != handle {
-				continue
-			}
+	destinationByHandle := map[string]string{}
+	reported := false
 
-			if pvMapping.DestinationVolumeHandle != "" {
-				v.log.V(1).Info("Set VGRC volume handle from destination handle",
-					"VGRC", vgrc.Name, "handle", pvMapping.DestinationVolumeHandle)
+	for _, pvMapping := range vgrc.Status.PersistentVolumeMappingList {
+		destinationByHandle[pvMapping.VolumeHandle] = pvMapping.DestinationVolumeHandle
 
-				vgrc.Spec.Source.VolumeHandles[i] = pvMapping.DestinationVolumeHandle
-			}
-
-			break
+		if pvMapping.DestinationVolumeHandle != "" {
+			reported = true
 		}
+	}
+
+	if !reported {
+		return nil
+	}
+
+	unresolved := []string{}
+
+	for i, handle := range vgrc.Spec.Source.VolumeHandles {
+		destination := destinationByHandle[handle]
+		if destination == "" {
+			unresolved = append(unresolved, handle)
+
+			continue
+		}
+
+		v.log.V(1).Info("Set VGRC volume handle from destination handle",
+			"VGRC", vgrc.Name, "handle", destination)
+
+		vgrc.Spec.Source.VolumeHandles[i] = destination
+	}
+
+	if len(unresolved) > 0 {
+		return fmt.Errorf("VGRC %s has no destination volume handle for source handles %v, "+
+			"refusing to restore volumes that do not exist on this cluster", vgrc.Name, unresolved)
 	}
 
 	return nil
