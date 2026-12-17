@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -450,6 +451,7 @@ func resyncTestVGR(state volrep.ReplicationState, vrName string, conditions []me
 				ObservedGeneration: resyncTestVRGeneration,
 				Conditions:         vgrConditions,
 			},
+			PersistentVolumeClaimsRefList: []corev1.LocalObjectReference{{Name: "pvc-a"}},
 		},
 	}
 }
@@ -768,5 +770,322 @@ func TestResyncOnPrimaryVGRConditions(t *testing.T) {
 			t.Parallel()
 			assertResyncOnPrimaryConditions(t, tt.vgrState, tt.vrState, tt.conditions)
 		})
+	}
+}
+
+// membershipTestVGR returns a VGR whose Completed condition is true and whose status lists only the
+// given PVC names, as csi-addons does after it removed PVCs from the group.
+func membershipTestVGR(listed ...string) *volrep.VolumeGroupReplication {
+	vgr := resyncTestVGR(volrep.Primary, "pvc-a", promotedConditions())
+	vgr.Status.PersistentVolumeClaimsRefList = nil
+
+	for _, name := range listed {
+		vgr.Status.PersistentVolumeClaimsRefList = append(vgr.Status.PersistentVolumeClaimsRefList,
+			corev1.LocalObjectReference{Name: name})
+	}
+
+	return vgr
+}
+
+type vgrMembershipCase struct {
+	name         string
+	vgr          *volrep.VolumeGroupReplication
+	pvcs         []corev1.PersistentVolumeClaim
+	external     bool
+	global       bool
+	wantRequeue  bool
+	wantReady    bool
+	wantNotReady []string
+	wantReadyPVC []string
+}
+
+func assertVGRNotReadyPVC(t *testing.T, v *VRGInstance, name string) {
+	t.Helper()
+
+	protected := v.findProtectedPVC("vrg-ns", name)
+	if protected == nil {
+		t.Fatalf("protected PVC %s not found", name)
+	}
+
+	assertCondition(t, protected.Conditions, VRGConditionTypeDataReady, metav1.ConditionFalse,
+		VRGConditionReasonProgressing)
+	assertCondition(t, protected.Conditions, VRGConditionTypeDataProtected, metav1.ConditionFalse,
+		VRGConditionReasonProgressing)
+
+	if protected.LastSyncTime != nil {
+		t.Errorf("PVC %s LastSyncTime = %v, want nil", name, protected.LastSyncTime)
+	}
+}
+
+func assertVGRReadyPVC(t *testing.T, v *VRGInstance, name string) {
+	t.Helper()
+
+	protected := v.findProtectedPVC("vrg-ns", name)
+	if protected == nil {
+		t.Fatalf("protected PVC %s not found", name)
+	}
+
+	assertCondition(t, protected.Conditions, VRGConditionTypeDataReady, metav1.ConditionTrue,
+		VRGConditionReasonReady)
+}
+
+// assertVRGDataProtectedAggregateFalse checks that the VRG level DataProtected is not reported True while a PVC
+// is Progressing, even though the other PVCs of the group are not.
+func assertVRGDataProtectedAggregateFalse(t *testing.T, v *VRGInstance, pvcs []*corev1.PersistentVolumeClaim) {
+	t.Helper()
+
+	for _, pvc := range pvcs {
+		v.volRepPVCs = append(v.volRepPVCs, *pvc)
+	}
+
+	cond := v.aggregateVolRepDataProtectedCondition()
+	if cond == nil {
+		t.Fatal("aggregateVolRepDataProtectedCondition() = nil")
+	}
+
+	if cond.Status != metav1.ConditionFalse {
+		t.Errorf("VRG DataProtected = %s/%s, want False", cond.Status, cond.Reason)
+	}
+}
+
+func assertVGRMembership(t *testing.T, tc vgrMembershipCase) {
+	t.Helper()
+
+	tc.vgr.Spec.External = tc.external
+	v := resyncTestVRGInstanceWithObjects(t, false, tc.vgr)
+
+	if tc.global {
+		v.instance.SetLabels(map[string]string{GlobalVGRLabel: "global-id"})
+	}
+
+	pvcs := make([]*corev1.PersistentVolumeClaim, len(tc.pvcs))
+	for i := range tc.pvcs {
+		pvcs[i] = &tc.pvcs[i]
+	}
+
+	requeue, ready := v.checkVGRStatusAndMembership(pvcs, tc.vgr)
+	if requeue != tc.wantRequeue || ready != tc.wantReady {
+		t.Fatalf("checkVGRStatusAndMembership() = (%v, %v), want (%v, %v)",
+			requeue, ready, tc.wantRequeue, tc.wantReady)
+	}
+
+	for _, name := range tc.wantNotReady {
+		assertVGRNotReadyPVC(t, v, name)
+	}
+
+	if len(tc.wantNotReady) > 0 {
+		assertVRGDataProtectedAggregateFalse(t, v, pvcs)
+	}
+
+	for _, name := range tc.wantReadyPVC {
+		assertVGRReadyPVC(t, v, name)
+	}
+}
+
+func TestVGRMembershipGate(t *testing.T) {
+	t.Parallel()
+
+	tests := []vgrMembershipCase{
+		{
+			name:         "all PVCs listed are ready",
+			vgr:          membershipTestVGR("pvc-a", "pvc-b"),
+			pvcs:         []corev1.PersistentVolumeClaim{livePVC("pvc-a"), livePVC("pvc-b")},
+			wantReady:    true,
+			wantReadyPVC: []string{"pvc-a", "pvc-b"},
+		},
+		{
+			name:         "completed VGR with unlisted PVCs does not report them protected",
+			vgr:          membershipTestVGR("pvc-a"),
+			pvcs:         []corev1.PersistentVolumeClaim{livePVC("pvc-a"), livePVC("pvc-b"), livePVC("pvc-c")},
+			wantRequeue:  true,
+			wantNotReady: []string{"pvc-b", "pvc-c"},
+			wantReadyPVC: []string{"pvc-a"},
+		},
+		{
+			name:         "terminating PVC dropped from the group is not gated",
+			vgr:          membershipTestVGR("pvc-a"),
+			pvcs:         []corev1.PersistentVolumeClaim{livePVC("pvc-a"), terminatingPVC("pvc-b")},
+			wantReady:    true,
+			wantReadyPVC: []string{"pvc-a", "pvc-b"},
+		},
+		{
+			name:         "external VGR list is not authoritative",
+			vgr:          membershipTestVGR(),
+			pvcs:         []corev1.PersistentVolumeClaim{livePVC("pvc-a")},
+			external:     true,
+			wantReady:    true,
+			wantReadyPVC: []string{"pvc-a"},
+		},
+		{
+			name:         "global VGR list is not authoritative",
+			vgr:          membershipTestVGR(),
+			pvcs:         []corev1.PersistentVolumeClaim{livePVC("pvc-a")},
+			global:       true,
+			wantReady:    true,
+			wantReadyPVC: []string{"pvc-a"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assertVGRMembership(t, tt)
+		})
+	}
+}
+
+type vgrcHandlesCase struct {
+	name        string
+	handles     []string
+	mappings    []volrep.PersistentVolumeMapping
+	wantHandles []string
+	wantErr     bool
+}
+
+func vgrcHandleMapping(source, destination string) volrep.PersistentVolumeMapping {
+	return volrep.PersistentVolumeMapping{
+		Name:                    "pv-" + source,
+		VolumeHandle:            source,
+		DestinationVolumeHandle: destination,
+	}
+}
+
+func assertVGRCVolumeHandles(t *testing.T, tc vgrcHandlesCase) {
+	t.Helper()
+
+	vgrc := &volrep.VolumeGroupReplicationContent{
+		ObjectMeta: metav1.ObjectMeta{Name: "vgrc"},
+		Spec: volrep.VolumeGroupReplicationContentSpec{
+			Source: volrep.VolumeGroupReplicationContentSource{
+				VolumeHandles: append([]string{}, tc.handles...),
+			},
+		},
+		Status: volrep.VolumeGroupReplicationContentStatus{PersistentVolumeMappingList: tc.mappings},
+	}
+
+	v := &VRGInstance{log: logr.Discard()}
+
+	err := v.updateVGRCVolumeHandlesForRestore(vgrc)
+	if (err != nil) != tc.wantErr {
+		t.Fatalf("updateVGRCVolumeHandlesForRestore() error = %v, wantErr %v", err, tc.wantErr)
+	}
+
+	if tc.wantErr {
+		return
+	}
+
+	if !slices.Equal(vgrc.Spec.Source.VolumeHandles, tc.wantHandles) {
+		t.Errorf("handles = %v, want %v", vgrc.Spec.Source.VolumeHandles, tc.wantHandles)
+	}
+}
+
+func TestUpdateVGRCVolumeHandlesForRestore(t *testing.T) {
+	t.Parallel()
+
+	tests := []vgrcHandlesCase{
+		{
+			name:        "all handles resolved are rewritten",
+			handles:     []string{"s1", "s2"},
+			mappings:    []volrep.PersistentVolumeMapping{vgrcHandleMapping("s1", "d1"), vgrcHandleMapping("s2", "d2")},
+			wantHandles: []string{"d1", "d2"},
+		},
+		{
+			name:        "driver without destination info keeps source handles",
+			handles:     []string{"s1", "s2"},
+			mappings:    []volrep.PersistentVolumeMapping{vgrcHandleMapping("s1", ""), vgrcHandleMapping("s2", "")},
+			wantHandles: []string{"s1", "s2"},
+		},
+		{
+			name:        "no mappings keeps source handles",
+			handles:     []string{"s1"},
+			wantHandles: []string{"s1"},
+		},
+		{
+			name:     "a source handle with no destination fails the restore",
+			handles:  []string{"s1", "s2"},
+			mappings: []volrep.PersistentVolumeMapping{vgrcHandleMapping("s1", "d1"), vgrcHandleMapping("s2", "")},
+			wantErr:  true,
+		},
+		{
+			name:     "a source handle with no mapping fails the restore",
+			handles:  []string{"s1", "s2"},
+			mappings: []volrep.PersistentVolumeMapping{vgrcHandleMapping("s1", "d1")},
+			wantErr:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assertVGRCVolumeHandles(t, tt)
+		})
+	}
+}
+
+func TestVGRDestinationInfoPending(t *testing.T) {
+	t.Parallel()
+
+	withCondition := membershipTestVGR()
+	withCondition.Status.Conditions = []metav1.Condition{
+		resyncTestCondition(VRGConditionTypeDestinationInfoAvailable, metav1.ConditionTrue, resyncTestVRGeneration),
+	}
+
+	external := membershipTestVGR()
+	external.Spec.External = true
+	external.Spec.VolumeReplicationName = ""
+
+	// csi-addons lists the PVCs before the VGRC has a group handle, and sets the VR name only after it.
+	grouping := membershipTestVGR("pvc-a")
+	grouping.Spec.VolumeReplicationName = ""
+
+	notReconciled := membershipTestVGR()
+	notReconciled.Spec.VolumeReplicationName = ""
+
+	tests := []struct {
+		name    string
+		vgr     *volrep.VolumeGroupReplication
+		wantErr bool
+	}{
+		{name: "not yet reconciled by csi-addons", vgr: notReconciled, wantErr: true},
+		{name: "claims listed but still grouping", vgr: grouping, wantErr: true},
+		{name: "grouped, driver reports no destination info", vgr: membershipTestVGR("pvc-a")},
+		{name: "destination info condition present", vgr: withCondition},
+		{name: "external VGR is never pending", vgr: external},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := vgrDestinationInfoPending(tt.vgr); (err != nil) != tt.wantErr {
+				t.Errorf("vgrDestinationInfoPending() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestAggregateDataProtectedProgressingPVC checks that a PVC whose DataProtected reason is Progressing, such
+// as one that csi-addons has not listed in the volume group, never leaves the VRG reported as protected.
+func TestAggregateDataProtectedProgressingPVC(t *testing.T) {
+	t.Parallel()
+
+	v := secondaryRelocateVRG([]corev1.PersistentVolumeClaim{livePVC("pvc-a")})
+	v.instance.Spec.ReplicationState = ramendrv1alpha1.Primary
+	v.instance.Spec.Action = ""
+
+	v.updatePVCDataProtectedCondition("vrg-ns", "pvc-a", VRGConditionReasonProgressing, "not in volume group")
+
+	cond := v.aggregateVolRepDataProtectedCondition()
+	if cond == nil {
+		t.Fatal("aggregateVolRepDataProtectedCondition() = nil")
+	}
+
+	if cond.Status != metav1.ConditionFalse || cond.Reason == VRGConditionReasonReplicating {
+		t.Errorf("VRG DataProtected = %s/%s, want False and not Replicating", cond.Status, cond.Reason)
+	}
+
+	pvcCond := rmnutil.FindCondition(v.findProtectedPVC("vrg-ns", "pvc-a").Conditions, VRGConditionTypeDataProtected)
+	if pvcCond == nil || pvcCond.Status != metav1.ConditionFalse || pvcCond.Reason != VRGConditionReasonProgressing {
+		t.Errorf("PVC DataProtected = %+v, want False/%s", pvcCond, VRGConditionReasonProgressing)
 	}
 }
