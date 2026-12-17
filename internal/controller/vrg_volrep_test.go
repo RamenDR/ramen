@@ -3275,6 +3275,25 @@ func (v *vrgTest) setVolGroupRepStatus(volGroupKey types.NamespacedName,
 			return err
 		}
 
+		// csi-addons lists the PVCs it selected into the group in the VGR status.
+		pvcSelector, err := metav1.LabelSelectorAsSelector(volGroup.Spec.Source.Selector)
+		if err != nil {
+			return err
+		}
+
+		pvcList := &corev1.PersistentVolumeClaimList{}
+
+		err = k8sClient.List(context.TODO(), pvcList, client.InNamespace(volGroup.Namespace),
+			client.MatchingLabelsSelector{Selector: pvcSelector})
+		if err != nil {
+			return err
+		}
+
+		pvcRefs := make([]corev1.LocalObjectReference, 0, len(pvcList.Items))
+		for idx := range pvcList.Items {
+			pvcRefs = append(pvcRefs, corev1.LocalObjectReference{Name: pvcList.Items[idx].Name})
+		}
+
 		volGroupRepStatus := volrep.VolumeGroupReplicationStatus{
 			VolumeReplicationStatus: volrep.VolumeReplicationStatus{
 				Conditions:         v.generateVRConditions(volGroup.Generation, options),
@@ -3282,6 +3301,7 @@ func (v *vrgTest) setVolGroupRepStatus(volGroupKey types.NamespacedName,
 				State:              volrep.PrimaryState,
 				Message:            "volume is marked primary",
 			},
+			PersistentVolumeClaimsRefList: pvcRefs,
 		}
 
 		if options.ValidatedFailed {
