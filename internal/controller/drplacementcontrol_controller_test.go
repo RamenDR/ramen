@@ -2261,6 +2261,36 @@ var _ = Describe("DRPlacementControl Reconciler Errors", func() {
 			Expect(getLatestDRPC(DefaultDRPCNamespace).Finalizers).To(ContainElement(controllers.DRPCFinalizer))
 		}, SpecTimeout(time.Second*30))
 	})
+
+	When("a DRPC prefers a cluster that is not in its DRPolicy", func() {
+		AfterEach(func() {
+			Expect(forceCleanupClusterAfterAErrorTest()).To(Succeed())
+		})
+		It("reports the error and creates no ManifestWork on that cluster", func(ctx SpecContext) {
+			createNamespace(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: East2ManagedCluster}})
+			createManagedClusters([]*spokeClusterV1.ManagedCluster{east2Cluster})
+
+			// The async DRPolicy covers east1 and west1 only.
+			_, _ = InitialDeploymentAsync(DefaultDRPCNamespace, UserPlacementRuleName, East2ManagedCluster,
+				UsePlacementRule)
+
+			Eventually(func() error {
+				_, err := drpcReconcile(DRPCCommonName, DefaultDRPCNamespace)
+
+				return err
+			}, timeout*5, interval).Should(MatchError(ContainSubstring(
+				`preferredCluster "east2-cluster" is not a cluster of DRPolicy`)))
+
+			Consistently(func() []ocmworkv1.ManifestWork {
+				mws := &ocmworkv1.ManifestWorkList{}
+				Expect(apiReader.List(ctx, mws, client.InNamespace(East2ManagedCluster))).To(Succeed())
+
+				return mws.Items
+			}, timeout*2, interval).Should(BeEmpty())
+
+			Expect(getLatestDRPC(DefaultDRPCNamespace).Finalizers).NotTo(ContainElement(controllers.DRPCFinalizer))
+		}, SpecTimeout(time.Second*30))
+	})
 })
 
 // +kubebuilder:docs-gen:collapse=Imports
