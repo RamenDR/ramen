@@ -2204,6 +2204,63 @@ var _ = Describe("DRPlacementControl Reconciler Errors", func() {
 			Expect(deletingDRPC.Status.ActionDuration).To(BeNil())
 		}, SpecTimeout(time.Second*10))
 	})
+
+	When("a DRPC outside the admin namespace with protected namespaces and a preset finalizer is deleted", func() {
+		AfterEach(func() {
+			Expect(forceCleanupClusterAfterAErrorTest()).To(Succeed())
+		})
+		It("keeps its finalizer and leaves the protected namespaces alone", func(ctx SpecContext) {
+			const otherAppNamespace = "other-app"
+
+			createNamespacesAsync(getNamespaceObj(DefaultDRPCNamespace))
+			createManagedClusters(asyncClusters)
+			createDRClustersAsync()
+			createDRPolicyAsync()
+			createPlacementRule(UserPlacementRuleName, DefaultDRPCNamespace)
+
+			// A namespace ManifestWork of another DRPC, created before Ramen recorded owners on ManifestWorks.
+			mwu := rmnutil.MWUtil{
+				Client: k8sClient, APIReader: k8sClient, Ctx: ctx, Log: logr.Discard(),
+				InstName: DRPCCommonName, TargetNamespace: otherAppNamespace,
+			}
+			Expect(mwu.CreateOrUpdateNamespaceManifestWork(DRPCCommonName, otherAppNamespace, East1ManagedCluster,
+				nil, nil)).To(Succeed())
+
+			// Ramen rejects protected namespaces outside the admin namespace and never adds its finalizer to such a
+			// DRPC, but whoever creates the DRPC can set the finalizer.
+			drpc := &rmn.DRPlacementControl{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       DRPCCommonName,
+					Namespace:  DefaultDRPCNamespace,
+					Finalizers: []string{controllers.DRPCFinalizer},
+				},
+				Spec: rmn.DRPlacementControlSpec{
+					PlacementRef:        corev1.ObjectReference{Name: UserPlacementRuleName},
+					DRPolicyRef:         corev1.ObjectReference{Name: AsyncDRPolicyName},
+					ProtectedNamespaces: &[]string{otherAppNamespace},
+				},
+			}
+			Expect(k8sClient.Create(ctx, drpc)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, drpc)).To(Succeed())
+
+			Eventually(func() error {
+				_, err := drpcReconcile(DRPCCommonName, DefaultDRPCNamespace)
+
+				return err
+			}, timeout*5, interval).Should(MatchError(ContainSubstring("cannot have protected namespaces")))
+
+			mwKey := types.NamespacedName{
+				Name:      rmnutil.ManifestWorkName(DRPCCommonName, otherAppNamespace, rmnutil.MWTypeNS),
+				Namespace: East1ManagedCluster,
+			}
+
+			Consistently(func() error {
+				return apiReader.Get(ctx, mwKey, &ocmworkv1.ManifestWork{})
+			}, timeout*2, interval).Should(Succeed())
+
+			Expect(getLatestDRPC(DefaultDRPCNamespace).Finalizers).To(ContainElement(controllers.DRPCFinalizer))
+		}, SpecTimeout(time.Second*30))
+	})
 })
 
 // +kubebuilder:docs-gen:collapse=Imports
@@ -3288,6 +3345,8 @@ func uploadVRGtoS3Store(name, namespace, dstCluster string, action rmn.VRGAction
 // checking for settled states of the reconciler; for example when you are
 // expecting an error that the controller can't correct unless you change the
 // state of the cluster or the drpc.
+//
+//nolint:unparam
 func drpcReconcile(drpcname string, drpcnamespace string) (reconcile.Result, error) {
 	res, err := drpcReconciler.Reconcile(context.TODO(), reconcile.Request{
 		NamespacedName: types.NamespacedName{
