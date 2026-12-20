@@ -279,6 +279,13 @@ func (r *DRPlacementControlReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, err
 	}
 
+	err = ensureDRPCClustersInDRPolicy(drpc, drPolicy)
+	if err != nil {
+		r.recordFailure(ctx, drpc, placementObj, "Error", err.Error(), logger)
+
+		return ctrl.Result{}, err
+	}
+
 	// Updates labels, finalizers and set the placement as the owner of the DRPC
 	updated, err := r.updateAndSetOwner(ctx, drpc, placementObj, logger)
 	if err != nil {
@@ -756,6 +763,25 @@ func (r *DRPlacementControlReconciler) getAndEnsureValidDRPolicy(ctx context.Con
 	}
 
 	return drPolicy, nil
+}
+
+// ensureDRPCClustersInDRPolicy returns an error if the preferred or failover cluster of the DRPC is not a cluster
+// of its DRPolicy. Ramen creates ManifestWorks and placement decisions for these clusters, so a cluster outside the
+// DRPolicy would deploy the workload to a cluster that the DRPolicy does not protect.
+func ensureDRPCClustersInDRPolicy(drpc *rmn.DRPlacementControl, drPolicy *rmn.DRPolicy) error {
+	drPolicyClusters := rmnutil.DRPolicyClusterNames(drPolicy)
+
+	for _, field := range []struct{ name, cluster string }{
+		{"preferredCluster", drpc.Spec.PreferredCluster},
+		{"failoverCluster", drpc.Spec.FailoverCluster},
+	} {
+		if field.cluster != "" && !slices.Contains(drPolicyClusters, field.cluster) {
+			return fmt.Errorf("%s %q is not a cluster of DRPolicy %q (clusters: %v)",
+				field.name, field.cluster, drPolicy.Name, drPolicyClusters)
+		}
+	}
+
+	return nil
 }
 
 func GetDRPolicy(ctx context.Context, client client.Client,
