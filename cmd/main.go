@@ -49,6 +49,7 @@ import (
 
 	ramendrv1alpha1 "github.com/ramendr/ramen/api/v1alpha1"
 	controllers "github.com/ramendr/ramen/internal/controller"
+	"github.com/ramendr/ramen/internal/controller/admission"
 	argocdv1alpha1hack "github.com/ramendr/ramen/internal/controller/argocd"
 	rmnutil "github.com/ramendr/ramen/internal/controller/util"
 	_ "github.com/ramendr/ramen/internal/dummy"
@@ -242,10 +243,34 @@ func setupReconcilersCluster(mgr ctrl.Manager, ramenConfig *ramendrv1alpha1.Rame
 	}
 }
 
+// setupDRPCAdmissionPolicy keeps an admission policy in place that lets only
+// users with cluster-wide DRPlacementControl permissions write DRPCs. This
+// stops namespace admins and editors, who may get DRPC access through OLM role
+// aggregation, from directing the hub operator at other namespaces or clusters.
+func setupDRPCAdmissionPolicy(mgr ctrl.Manager) {
+	// Uncached, so the operator needs no list or watch access to admission
+	// policies.
+	c, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	if err != nil {
+		setupLog.Error(err, "unable to create client for the DRPlacementControl admission policy")
+		os.Exit(1)
+	}
+
+	if err := mgr.Add(&admission.DRPCPolicyEnforcer{
+		Client: c,
+		Log:    ctrl.Log.WithName("admission"),
+	}); err != nil {
+		setupLog.Error(err, "unable to add the DRPlacementControl admission policy enforcer")
+		os.Exit(1)
+	}
+}
+
 func setupReconcilersHub(mgr ctrl.Manager, ramenConfig *ramendrv1alpha1.RamenConfig) {
 	// Initialize all DR telemetry series to 0, so that a present-but-zero
 	// series distinguishes an idle hub from an absent operator
 	controllers.InitDRTelemetryMetrics()
+
+	setupDRPCAdmissionPolicy(mgr)
 
 	if err := (&controllers.DRPolicyReconciler{
 		Client:    mgr.GetClient(),
