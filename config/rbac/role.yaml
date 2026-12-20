@@ -94,6 +94,17 @@ rules:
 - apiGroups:
   - admissionregistration.k8s.io
   resourceNames:
+  - ramen-dr-cluster-admin-only
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - delete
+  - get
+  - update
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
   - ramen-drpc-admin-only
   resources:
   - validatingadmissionpolicies
