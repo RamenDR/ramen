@@ -241,6 +241,16 @@ func (r *DRPlacementControlReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 
+	// Validate before processing deletion: the finalizer can be set by whoever creates the DRPC, so a DRPC that
+	// Ramen never accepted can still reach finalization. Cleaning up with the namespaces of an invalid DRPC could
+	// delete resources that belong to other DRPCs, so an invalid DRPC keeps its finalizer until it is fixed.
+	err = ensureDRPCValidNamespace(drpc, ramenConfig)
+	if err != nil {
+		r.recordFailure(ctx, drpc, placementObj, "Error", err.Error(), logger)
+
+		return ctrl.Result{}, err
+	}
+
 	if isBeingDeleted(drpc, placementObj) {
 		// DPRC depends on User PlacementRule/Placement. If DRPC or/and the User PlacementRule is deleted,
 		// then the DRPC should be deleted as well. The least we should do here is to clean up DPRC.
@@ -252,13 +262,6 @@ func (r *DRPlacementControlReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 
 		return ctrl.Result{}, nil
-	}
-
-	err = ensureDRPCValidNamespace(drpc, ramenConfig)
-	if err != nil {
-		r.recordFailure(ctx, drpc, placementObj, "Error", err.Error(), logger)
-
-		return ctrl.Result{}, err
 	}
 
 	err = r.ensureNoConflictingDRPCs(ctx, drpc, placementObj, ramenConfig, logger)
