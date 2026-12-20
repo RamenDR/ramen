@@ -126,9 +126,16 @@ var _ = Describe("DR cluster admission policy", Ordered, func() {
 
 		By("checking that RBAC alone lets the tenant create these resources in its namespace")
 
+		// Other specs may have just removed the policy, and the apiserver
+		// unloads it asynchronously.
 		for _, obj := range drClusterObjects(drClusterTenantNamespace, "before-policy") {
-			Expect(tenantClient.Create(ctx, obj)).To(Succeed(), "%T", obj)
-			Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+			Eventually(func() error {
+				if err := tenantClient.Create(ctx, obj); err != nil {
+					return err
+				}
+
+				return k8sClient.Delete(ctx, obj)
+			}, enforceTimeout, enforceInterval).Should(Succeed(), "%T", obj)
 		}
 
 		Expect(admission.DRClusterPolicy.Ensure(ctx, k8sClient)).To(Succeed())
