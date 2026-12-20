@@ -49,12 +49,22 @@ type Policy struct {
 // namespace on purpose: RBAC answers it from ClusterRoleBindings alone, so
 // access granted through a RoleBinding in the object's namespace, such as the
 // OLM aggregated admin and edit roles, is not enough.
+//
+// Admission sees both PUT and PATCH requests as UPDATE, so an update is allowed
+// with either the update or the patch verb cluster-wide. RBAC has already
+// authorized the request's own verb before admission runs.
 func policyExpression() string {
-	return "authorizer.group('" + ramendrv1alpha1.GroupVersion.Group + "')" +
-		".resource(request.resource.resource)" +
-		".namespace('')" +
-		".check(request.operation == 'CREATE' ? 'create' : request.operation == 'UPDATE' ? 'update' : 'delete')" +
-		".allowed()"
+	check := func(verb string) string {
+		return "authorizer.group('" + ramendrv1alpha1.GroupVersion.Group + "')" +
+			".resource(request.resource.resource)" +
+			".namespace('')" +
+			".check('" + verb + "')" +
+			".allowed()"
+	}
+
+	return "request.operation == 'CREATE' ? " + check("create") +
+		" : request.operation == 'UPDATE' ? (" + check("update") + " || " + check("patch") + ")" +
+		" : " + check("delete")
 }
 
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=create
