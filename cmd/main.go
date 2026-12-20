@@ -247,6 +247,7 @@ func setupReconcilersCluster(mgr ctrl.Manager, ramenConfig *ramendrv1alpha1.Rame
 // users with cluster-wide DRPlacementControl permissions write DRPCs. This
 // stops namespace admins and editors, who may get DRPC access through OLM role
 // aggregation, from directing the hub operator at other namespaces or clusters.
+// Setting admissionPolicy.disabled in the Ramen config removes the policy.
 func setupDRPCAdmissionPolicy(mgr ctrl.Manager) {
 	// Uncached, so the operator needs no list or watch access to admission
 	// policies.
@@ -259,6 +260,14 @@ func setupDRPCAdmissionPolicy(mgr ctrl.Manager) {
 	if err := mgr.Add(&admission.DRPCPolicyEnforcer{
 		Client: c,
 		Log:    ctrl.Log.WithName("admission"),
+		Disabled: func(ctx context.Context) (bool, error) {
+			_, ramenConfig, err := controllers.ConfigMapGet(ctx, mgr.GetAPIReader())
+			if err != nil {
+				return false, err
+			}
+
+			return ramenConfig.AdmissionPolicy.Disabled, nil
+		},
 	}); err != nil {
 		setupLog.Error(err, "unable to add the DRPlacementControl admission policy enforcer")
 		os.Exit(1)
