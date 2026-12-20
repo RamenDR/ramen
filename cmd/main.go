@@ -243,21 +243,23 @@ func setupReconcilersCluster(mgr ctrl.Manager, ramenConfig *ramendrv1alpha1.Rame
 	}
 }
 
-// setupDRPCAdmissionPolicy keeps an admission policy in place that lets only
-// users with cluster-wide DRPlacementControl permissions write DRPCs. This
-// stops namespace admins and editors, who may get DRPC access through OLM role
-// aggregation, from directing the hub operator at other namespaces or clusters.
-// Setting admissionPolicy.disabled in the Ramen config removes the policy.
-func setupDRPCAdmissionPolicy(mgr ctrl.Manager) {
+// setupAdmissionPolicy keeps an admission policy in place that lets only users
+// with cluster-wide permissions on the policy's resources write them. This
+// stops namespace admins and editors, who may get access to Ramen resources
+// through OLM role aggregation, from directing the operators at other
+// namespaces or clusters. Setting admissionPolicy.disabled in the Ramen config
+// removes the policy.
+func setupAdmissionPolicy(mgr ctrl.Manager, policy admission.Policy) {
 	// Uncached, so the operator needs no list or watch access to admission
 	// policies.
 	c, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
 	if err != nil {
-		setupLog.Error(err, "unable to create client for the DRPlacementControl admission policy")
+		setupLog.Error(err, "unable to create client for admission policy", "name", policy.Name)
 		os.Exit(1)
 	}
 
-	if err := mgr.Add(&admission.DRPCPolicyEnforcer{
+	if err := mgr.Add(&admission.PolicyEnforcer{
+		Policy: policy,
 		Client: c,
 		Log:    ctrl.Log.WithName("admission"),
 		Disabled: func(ctx context.Context) (bool, error) {
@@ -269,7 +271,7 @@ func setupDRPCAdmissionPolicy(mgr ctrl.Manager) {
 			return ramenConfig.AdmissionPolicy.Disabled, nil
 		},
 	}); err != nil {
-		setupLog.Error(err, "unable to add the DRPlacementControl admission policy enforcer")
+		setupLog.Error(err, "unable to add admission policy enforcer", "name", policy.Name)
 		os.Exit(1)
 	}
 }
@@ -279,7 +281,7 @@ func setupReconcilersHub(mgr ctrl.Manager, ramenConfig *ramendrv1alpha1.RamenCon
 	// series distinguishes an idle hub from an absent operator
 	controllers.InitDRTelemetryMetrics()
 
-	setupDRPCAdmissionPolicy(mgr)
+	setupAdmissionPolicy(mgr, admission.DRPCPolicy)
 
 	if err := (&controllers.DRPolicyReconciler{
 		Client:    mgr.GetClient(),

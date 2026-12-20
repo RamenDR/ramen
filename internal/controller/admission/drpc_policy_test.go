@@ -148,7 +148,7 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 		Expect(tenantClient.Create(ctx, drpc)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, drpc)).To(Succeed())
 
-		Expect(admission.EnsureDRPCPolicy(ctx, k8sClient)).To(Succeed())
+		Expect(admission.DRPCPolicy.Ensure(ctx, k8sClient)).To(Succeed())
 		waitForEnforcement()
 	})
 
@@ -189,22 +189,22 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 
 	It("restores the binding when it is weakened and the policy when it is deleted", func() {
 		binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicyName}, binding)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicy.Name}, binding)).To(Succeed())
 
 		binding.Spec.ValidationActions = []admissionregistrationv1.ValidationAction{admissionregistrationv1.Warn}
 		Expect(k8sClient.Update(ctx, binding)).To(Succeed())
 
 		Expect(k8sClient.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: admission.DRPCPolicyName},
+			ObjectMeta: metav1.ObjectMeta{Name: admission.DRPCPolicy.Name},
 		})).To(Succeed())
 
-		Expect(admission.EnsureDRPCPolicy(ctx, k8sClient)).To(Succeed())
+		Expect(admission.DRPCPolicy.Ensure(ctx, k8sClient)).To(Succeed())
 
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicyName}, binding)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicy.Name}, binding)).To(Succeed())
 		Expect(binding.Spec.ValidationActions).To(ConsistOf(admissionregistrationv1.Deny))
 
 		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicyName}, policy)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicy.Name}, policy)).To(Succeed())
 
 		waitForEnforcement()
 		expectDeniedByPolicy(tenantClient.Create(ctx, newDRPC(tenantNamespace, "after-restore")))
@@ -212,7 +212,7 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 
 	It("keeps enforcing the policy through the enforcer runnable", func() {
 		Expect(k8sClient.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: admission.DRPCPolicyName},
+			ObjectMeta: metav1.ObjectMeta{Name: admission.DRPCPolicy.Name},
 		})).To(Succeed())
 
 		runCtx, cancel := context.WithCancel(ctx)
@@ -221,7 +221,8 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 		go func() {
 			defer GinkgoRecover()
 
-			done <- (&admission.DRPCPolicyEnforcer{
+			done <- (&admission.PolicyEnforcer{
+				Policy:   admission.DRPCPolicy,
 				Client:   k8sClient,
 				Log:      GinkgoLogr,
 				Interval: 100 * time.Millisecond,
@@ -229,7 +230,7 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 		}()
 
 		Eventually(func() error {
-			return k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicyName},
+			return k8sClient.Get(ctx, client.ObjectKey{Name: admission.DRPCPolicy.Name},
 				&admissionregistrationv1.ValidatingAdmissionPolicyBinding{})
 		}, enforceTimeout, enforceInterval).Should(Succeed())
 
@@ -248,7 +249,8 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 		go func() {
 			defer GinkgoRecover()
 
-			done <- (&admission.DRPCPolicyEnforcer{
+			done <- (&admission.PolicyEnforcer{
+				Policy:   admission.DRPCPolicy,
 				Client:   k8sClient,
 				Log:      GinkgoLogr,
 				Interval: 100 * time.Millisecond,
@@ -263,7 +265,7 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 
 		By("removing the binding and the policy while disabled")
 
-		policyKey := client.ObjectKey{Name: admission.DRPCPolicyName}
+		policyKey := client.ObjectKey{Name: admission.DRPCPolicy.Name}
 
 		Eventually(func() bool {
 			return k8serrors.IsNotFound(k8sClient.Get(ctx, policyKey,
@@ -316,7 +318,9 @@ var _ = Describe("DRPlacementControl admission policy enforcer", func() {
 		go func() {
 			defer GinkgoRecover()
 
-			done <- (&admission.DRPCPolicyEnforcer{Client: c, Log: GinkgoLogr}).Start(context.Background())
+			done <- (&admission.PolicyEnforcer{
+				Policy: admission.DRPCPolicy, Client: c, Log: GinkgoLogr,
+			}).Start(context.Background())
 		}()
 
 		Eventually(done, enforceTimeout).Should(Receive(BeNil()))
@@ -354,7 +358,8 @@ var _ = Describe("DRPlacementControl admission policy enforcer", func() {
 		go func() {
 			defer GinkgoRecover()
 
-			done <- (&admission.DRPCPolicyEnforcer{
+			done <- (&admission.PolicyEnforcer{
+				Policy:        admission.DRPCPolicy,
 				Client:        c,
 				Log:           GinkgoLogr,
 				RetryInterval: 10 * time.Millisecond,
