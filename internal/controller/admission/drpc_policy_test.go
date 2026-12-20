@@ -22,7 +22,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	ramendrv1alpha1 "github.com/ramendr/ramen/api/v1alpha1"
 	"github.com/ramendr/ramen/internal/controller/admission"
@@ -56,36 +55,6 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 				},
 			},
 		}
-	}
-
-	// userClient returns a client for a new user, bound to the DRPC editor
-	// role in one namespace through a RoleBinding (namespace != "") or in all
-	// namespaces through a ClusterRoleBinding (namespace == "").
-	userClient := func(name, namespace string) client.Client {
-		user, err := testEnv.AddUser(envtest.User{Name: name}, cfg)
-		Expect(err).NotTo(HaveOccurred())
-
-		subjects := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}}
-		roleRef := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: drpcRoleName}
-
-		if namespace == "" {
-			Expect(k8sClient.Create(ctx, &rbacv1.ClusterRoleBinding{
-				ObjectMeta: metav1.ObjectMeta{Name: name},
-				Subjects:   subjects,
-				RoleRef:    roleRef,
-			})).To(Succeed())
-		} else {
-			Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-				Subjects:   subjects,
-				RoleRef:    roleRef,
-			})).To(Succeed())
-		}
-
-		c, err := client.New(user.Config(), client.Options{Scheme: scheme})
-		Expect(err).NotTo(HaveOccurred())
-
-		return c
 	}
 
 	expectDeniedByPolicy := func(err error) {
@@ -139,8 +108,8 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 			}},
 		})).To(Succeed())
 
-		tenantClient = userClient("tenant", tenantNamespace)
-		adminClient = userClient("dr-admin", "")
+		tenantClient = newUserClient(ctx, "tenant", drpcRoleName, tenantNamespace)
+		adminClient = newUserClient(ctx, "dr-admin", drpcRoleName, "")
 
 		By("checking that RBAC alone lets the tenant create a DRPC in its namespace")
 
