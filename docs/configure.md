@@ -731,17 +731,27 @@ kubectl label storageclass <storage-class-name> \
 For additional troubleshooting, see
 [drpolicy-crd.md](drpolicy-crd.md#troubleshooting).
 
-## Who Can Manage DRPlacementControls
+## Admission Policies
 
-The Ramen hub operator installs a `ValidatingAdmissionPolicy` and binding, both
-named `ramen-drpc-admin-only`. They allow a `DRPlacementControl` to be created,
-updated or deleted only by users who may do the same in all namespaces, such as
-cluster admins. Access granted only within a namespace, for example by the
-default `admin` or `edit` roles, is not enough. The policy needs Kubernetes 1.30
-or later; on older hubs the operator logs that it is not enforced.
+Ramen installs `ValidatingAdmissionPolicies` that allow its resources to be
+created, updated or deleted only by users who may do the same in all namespaces.
+Access granted only within a namespace, for example by the default `admin` or
+`edit` roles, is not enough. Each policy has a binding of the same name. The
+policies need Kubernetes 1.30 or later; on older clusters the operators log that
+they are not enforced.
 
-To let users who are not cluster admins manage DR, grant them a ClusterRole with
-the `drplacementcontrols` verbs they need through a ClusterRoleBinding:
+| Policy                        | Installed by        | Resources                                                                         |
+| ----------------------------- | ------------------- | --------------------------------------------------------------------------------- |
+| `ramen-drpc-admin-only`       | hub operator        | `DRPlacementControl`                                                              |
+| `ramen-dr-cluster-admin-only` | DR cluster operator | `VolumeReplicationGroup`, `ReplicationGroupSource`, `ReplicationGroupDestination` |
+
+Updates to the `status` subresource are not covered.
+
+### Who can manage DRPlacementControls
+
+Cluster admins can manage DRPCs in any namespace. To let users who are not
+cluster admins manage DR, grant them a ClusterRole with the
+`drplacementcontrols` verbs they need through a ClusterRoleBinding:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -754,9 +764,16 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 ```
 
-### Disabling the admission policy
+### Resources on managed clusters
 
-If the policy blocks writes it should allow, disable it in the
+Users do not create VRGs, RGSs or RGDs. The OCM work agent creates VRGs from the
+hub's ManifestWorks, and the DR cluster operator creates RGSs and RGDs. Both
+already have these permissions in all namespaces, so the policy needs no extra
+configuration.
+
+### Disabling the admission policies
+
+If a policy blocks writes it should allow, disable the policies in the
 `ramen_manager_config.yaml` key of the hub ConfigMap:
 
 ```yaml
@@ -767,15 +784,24 @@ data:
       disabled: true
 ```
 
-The operator reads this setting every few minutes, removes the policy and its
-binding, and does not re-create them while the setting is `true`. To remove the
-policy at once, or if the hub operator is not running, also delete the binding:
+When the hub deploys the DR cluster operators
+(`drClusterOperator.deploymentAutomationEnabled: true`), it copies this setting
+to them. Otherwise, set it in the `ramen-dr-cluster-operator-config` ConfigMap
+on each managed cluster.
+
+The operators read this setting every few minutes, remove their policy and its
+binding, and do not re-create them while the setting is `true`. To remove a
+policy at once, or if its operator is not running, also delete the binding:
 
 ```bash
+# On the hub
 kubectl delete validatingadmissionpolicybinding ramen-drpc-admin-only
+
+# On a managed cluster
+kubectl delete validatingadmissionpolicybinding ramen-dr-cluster-admin-only
 ```
 
-Set `disabled: false`, or remove the setting, to restore the policy.
+Set `disabled: false`, or remove the setting, to restore the policies.
 
 ## Next Steps
 
