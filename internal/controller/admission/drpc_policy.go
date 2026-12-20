@@ -52,7 +52,7 @@ func drpcPolicyExpression() string {
 }
 
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=create
-// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,resourceNames=ramen-drpc-admin-only,verbs=get;update
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,resourceNames=ramen-drpc-admin-only,verbs=get;update;delete
 
 // EnsureDRPCPolicy creates the ValidatingAdmissionPolicy and binding that
 // limit DRPlacementControl writes to users with cluster-wide
@@ -133,14 +133,45 @@ func setManagedByLabel(obj metav1.Object) {
 	obj.SetLabels(labels)
 }
 
+// RemoveDRPCPolicy deletes the DRPlacementControl admission policy binding
+// and policy, if they exist.
+func RemoveDRPCPolicy(ctx context.Context, c client.Client) error {
+	objects := []client.Object{
+		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: DRPCPolicyName}},
+		&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: DRPCPolicyName}},
+	}
+
+	for _, obj := range objects {
+		if err := client.IgnoreNotFound(c.Delete(ctx, obj)); err != nil {
+			return fmt.Errorf("failed to delete %T %s: %w", obj, DRPCPolicyName, err)
+		}
+	}
+
+	return nil
+}
+
+type policyState int
+
+const (
+	policyStateUnknown policyState = iota
+	policyStateEnforced
+	policyStateDisabled
+)
+
 // DRPCPolicyEnforcer is a manager Runnable that keeps the DRPlacementControl
-// admission policy in place: it ensures the policy at start and again every
-// Interval, restoring it if it was deleted or changed. On clusters
+// admission policy in the state the Ramen config asks for. It checks at start
+// and again every Interval: while enabled it restores the policy if it was
+// deleted or changed, and while disabled it removes the policy. On clusters
 // without the ValidatingAdmissionPolicy API (Kubernetes older than 1.30) it
 // logs that the policy is not enforced and stops.
 type DRPCPolicyEnforcer struct {
 	Client client.Client
 	Log    logr.Logger
+
+	// Disabled reports whether admission policies are disabled in the Ramen
+	// config. If it fails, the enforcer leaves the policy as it is and
+	// retries. A nil Disabled means the policy is always enforced.
+	Disabled func(ctx context.Context) (bool, error)
 
 	// Interval between checks after a success. Defaults to 5 minutes.
 	Interval time.Duration
@@ -153,19 +184,19 @@ type DRPCPolicyEnforcer struct {
 func (e *DRPCPolicyEnforcer) Start(ctx context.Context) error {
 	interval := durationOrDefault(e.Interval, defaultEnforceInterval)
 	retryInterval := durationOrDefault(e.RetryInterval, defaultRetryInterval)
-	enforced := false
+	lastState := policyStateUnknown
 
 	for {
 		wait := interval
 
-		err := EnsureDRPCPolicy(ctx, e.Client)
+		state, err := e.sync(ctx)
 
 		switch {
 		case err == nil:
-			if !enforced {
-				e.Log.Info("DRPlacementControl admission policy enforced", "name", DRPCPolicyName)
+			if state != lastState {
+				e.logState(state)
 
-				enforced = true
+				lastState = state
 			}
 		case meta.IsNoMatchError(err):
 			e.Log.Info("ValidatingAdmissionPolicy API is not available; "+
@@ -173,7 +204,7 @@ func (e *DRPCPolicyEnforcer) Start(ctx context.Context) error {
 
 			return nil
 		default:
-			e.Log.Error(err, "Failed to enforce DRPlacementControl admission policy")
+			e.Log.Error(err, "Failed to reconcile DRPlacementControl admission policy")
 
 			wait = retryInterval
 		}
@@ -183,6 +214,32 @@ func (e *DRPCPolicyEnforcer) Start(ctx context.Context) error {
 			return nil
 		case <-time.After(wait):
 		}
+	}
+}
+
+func (e *DRPCPolicyEnforcer) sync(ctx context.Context) (policyState, error) {
+	if e.Disabled != nil {
+		disabled, err := e.Disabled(ctx)
+		if err != nil {
+			return policyStateUnknown, fmt.Errorf("failed to read whether admission policies are disabled: %w", err)
+		}
+
+		if disabled {
+			return policyStateDisabled, RemoveDRPCPolicy(ctx, e.Client)
+		}
+	}
+
+	return policyStateEnforced, EnsureDRPCPolicy(ctx, e.Client)
+}
+
+func (e *DRPCPolicyEnforcer) logState(state policyState) {
+	switch state {
+	case policyStateEnforced:
+		e.Log.Info("DRPlacementControl admission policy enforced", "name", DRPCPolicyName)
+	case policyStateDisabled:
+		e.Log.Info("Admission policies are disabled in the Ramen config; "+
+			"DRPlacementControl admission policy removed", "name", DRPCPolicyName)
+	case policyStateUnknown:
 	}
 }
 

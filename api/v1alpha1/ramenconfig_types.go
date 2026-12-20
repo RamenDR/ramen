@@ -209,6 +209,15 @@ type RamenConfig struct {
 		VeleroNamespaceName string `json:"veleroNamespaceName,omitempty"`
 	} `json:"kubeObjectProtection,omitempty"`
 
+	// AdmissionPolicy configures the ValidatingAdmissionPolicies that Ramen
+	// installs to restrict who can write Ramen custom resources.
+	AdmissionPolicy struct {
+		// Disabled removes the admission policies and stops Ramen from
+		// re-creating them. Use it only to recover when a policy blocks
+		// legitimate writes. Defaults to false.
+		Disabled bool `json:"disabled,omitempty"`
+	} `json:"admissionPolicy,omitempty"`
+
 	MultiNamespace struct {
 		// Enables feature to protect resources in namespaces other than VRG's
 		FeatureEnabled   bool `json:"FeatureEnabled,omitempty"`

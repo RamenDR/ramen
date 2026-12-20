@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -235,6 +236,64 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 		cancel()
 		Eventually(done, enforceTimeout).Should(Receive(BeNil()))
 	})
+
+	It("removes the policy while disabled in the Ramen config and restores it when re-enabled", func() {
+		var disabled atomic.Bool
+
+		disabled.Store(true)
+
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+
+		go func() {
+			defer GinkgoRecover()
+
+			done <- (&admission.DRPCPolicyEnforcer{
+				Client:   k8sClient,
+				Log:      GinkgoLogr,
+				Interval: 100 * time.Millisecond,
+				Disabled: func(context.Context) (bool, error) { return disabled.Load(), nil },
+			}).Start(runCtx)
+		}()
+
+		DeferCleanup(func() {
+			cancel()
+			Eventually(done, enforceTimeout).Should(Receive(BeNil()))
+		})
+
+		By("removing the binding and the policy while disabled")
+
+		policyKey := client.ObjectKey{Name: admission.DRPCPolicyName}
+
+		Eventually(func() bool {
+			return k8serrors.IsNotFound(k8sClient.Get(ctx, policyKey,
+				&admissionregistrationv1.ValidatingAdmissionPolicyBinding{})) &&
+				k8serrors.IsNotFound(k8sClient.Get(ctx, policyKey,
+					&admissionregistrationv1.ValidatingAdmissionPolicy{}))
+		}, enforceTimeout, enforceInterval).Should(BeTrue())
+
+		Eventually(func() error {
+			drpc := newDRPC(tenantNamespace, "while-disabled")
+
+			err := tenantClient.Create(ctx, drpc)
+			if err == nil {
+				Expect(k8sClient.Delete(ctx, drpc)).To(Succeed())
+			}
+
+			return err
+		}, enforceTimeout, enforceInterval).Should(Succeed())
+
+		By("restoring the policy when re-enabled")
+
+		disabled.Store(false)
+
+		Eventually(func() error {
+			return k8sClient.Get(ctx, policyKey, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{})
+		}, enforceTimeout, enforceInterval).Should(Succeed())
+
+		waitForEnforcement()
+		expectDeniedByPolicy(tenantClient.Create(ctx, newDRPC(tenantNamespace, "after-reenable")))
+	})
 })
 
 var _ = Describe("DRPlacementControl admission policy enforcer", func() {
@@ -261,5 +320,55 @@ var _ = Describe("DRPlacementControl admission policy enforcer", func() {
 		}()
 
 		Eventually(done, enforceTimeout).Should(Receive(BeNil()))
+	})
+
+	It("leaves the policy alone when the Ramen config cannot be read", func() {
+		var writes atomic.Int32
+
+		c := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+					writes.Add(1)
+
+					return nil
+				},
+				Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+					writes.Add(1)
+
+					return nil
+				},
+				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+					writes.Add(1)
+
+					return nil
+				},
+			}).
+			Build()
+
+		var reads atomic.Int32
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+
+		go func() {
+			defer GinkgoRecover()
+
+			done <- (&admission.DRPCPolicyEnforcer{
+				Client:        c,
+				Log:           GinkgoLogr,
+				RetryInterval: 10 * time.Millisecond,
+				Disabled: func(context.Context) (bool, error) {
+					reads.Add(1)
+
+					return false, errors.New("config map is not readable")
+				},
+			}).Start(runCtx)
+		}()
+
+		Eventually(reads.Load, enforceTimeout).Should(BeNumerically(">=", 3))
+		cancel()
+		Eventually(done, enforceTimeout).Should(Receive(BeNil()))
+		Expect(writes.Load()).To(BeZero())
 	})
 })
