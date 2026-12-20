@@ -113,9 +113,16 @@ var _ = Describe("DRPlacementControl admission policy", Ordered, func() {
 
 		By("checking that RBAC alone lets the tenant create a DRPC in its namespace")
 
-		drpc := newDRPC(tenantNamespace, "before-policy")
-		Expect(tenantClient.Create(ctx, drpc)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, drpc)).To(Succeed())
+		// Other specs may have just removed the policy, and the apiserver
+		// unloads it asynchronously.
+		Eventually(func() error {
+			drpc := newDRPC(tenantNamespace, "before-policy")
+			if err := tenantClient.Create(ctx, drpc); err != nil {
+				return err
+			}
+
+			return k8sClient.Delete(ctx, drpc)
+		}, enforceTimeout, enforceInterval).Should(Succeed())
 
 		Expect(admission.DRPCPolicy.Ensure(ctx, k8sClient)).To(Succeed())
 		waitForEnforcement()
