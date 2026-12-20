@@ -172,10 +172,12 @@ func configureController() error {
 
 func setupReconcilers(mgr ctrl.Manager, ramenConfig *ramendrv1alpha1.RamenConfig) {
 	if controllers.ControllerType == ramendrv1alpha1.DRHubType {
+		setupAdmissionPolicy(mgr, admission.DRPCPolicy)
 		setupReconcilersHub(mgr, ramenConfig)
 	}
 
 	if controllers.ControllerType == ramendrv1alpha1.DRClusterType {
+		setupAdmissionPolicy(mgr, admission.DRClusterPolicy)
 		setupReconcilersCluster(mgr, ramenConfig)
 	}
 }
@@ -280,8 +282,6 @@ func setupReconcilersHub(mgr ctrl.Manager, ramenConfig *ramendrv1alpha1.RamenCon
 	// Initialize all DR telemetry series to 0, so that a present-but-zero
 	// series distinguishes an idle hub from an absent operator
 	controllers.InitDRTelemetryMetrics()
-
-	setupAdmissionPolicy(mgr, admission.DRPCPolicy)
 
 	if err := (&controllers.DRPolicyReconciler{
 		Client:    mgr.GetClient(),
