@@ -78,13 +78,24 @@ func (v *VRGInstance) kubeObjectsProtectPrimary(result *ctrl.Result) {
 		return
 	}
 
-	if v.instance.Spec.PrepareForFinalSync || v.instance.Spec.RunFinalSync {
+	if v.shouldSkipKubeObjectsCapture() {
 		v.log.Info("Skipping kube objects capture in final sync case")
 
 		return
 	}
 
 	v.kubeObjectsProtect(result)
+}
+
+// shouldSkipKubeObjectsCapture reports whether kube-object capture should stay
+// skipped for relocate final sync: Spec final-sync flags, or the sticky
+// SkipCaptureAnnotation left until the VRG becomes Secondary.
+func (v *VRGInstance) shouldSkipKubeObjectsCapture() bool {
+	if v.instance.Spec.PrepareForFinalSync || v.instance.Spec.RunFinalSync {
+		return true
+	}
+
+	return v.instance.GetAnnotations()[SkipCaptureAnnotation] == SkipCaptureAnnotationValue
 }
 
 func (v *VRGInstance) kubeObjectsProtect(
