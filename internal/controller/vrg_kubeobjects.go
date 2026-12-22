@@ -670,6 +670,14 @@ func (v *VRGInstance) kubeObjectsCaptureComplete(
 	labels map[string]string, startTime metav1.Time, annotations map[string]string,
 ) {
 	vrg := v.instance
+
+	// Freeze CaptureToRecoverFrom for the leaving-site final-sync / sticky
+	// skip-capture window so a capture that finishes during or after
+	// leaving-site cleanup cannot become the restore pointer.
+	if v.shouldSkipKubeObjectsCapture() {
+		return
+	}
+
 	captureToRecoverFromIdentifier := &vrg.Status.KubeObjectProtection.CaptureToRecoverFrom
 
 	startGeneration, err := strconv.ParseInt(
