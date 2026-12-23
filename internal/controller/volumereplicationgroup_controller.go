@@ -609,6 +609,11 @@ const (
 	pvVRAnnotationRetentionValue     = "retained"
 	RestoreAnnotation                = "volumereplicationgroups.ramendr.openshift.io/ramen-restore"
 	RestoredByRamen                  = "True"
+	// SkipCaptureAnnotation is set when PrepareForFinalSync or RunFinalSync is first
+	// applied via ManifestWork, and cleared when the VRG becomes Secondary. Keeps
+	// kube-object capture skipped after Spec final-sync flags are cleared.
+	SkipCaptureAnnotation      = "volumereplicationgroups.ramendr.openshift.io/skip-capture"
+	SkipCaptureAnnotationValue = "true"
 
 	// PV label, set on PVs left behind on the Secondary cluster in Sync (MetroDR) mode. The value is the UID of the VRG
 	pvLeftBehindLabelKey = "ramendr.openshift.io/pv-left-behind-by-ramen"
@@ -1393,8 +1398,8 @@ func (v *VRGInstance) resetKubeObjectsCaptureStatusIfRequired() {
 		return
 	}
 
-	if v.instance.Spec.PrepareForFinalSync || v.instance.Spec.RunFinalSync {
-		// if we are in final sync, then we don't reset the condition
+	if v.shouldSkipKubeObjectsCapture() {
+		// if we are in final sync (or sticky skip-capture), don't reset
 		return
 	}
 

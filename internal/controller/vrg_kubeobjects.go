@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	virtv1 "kubevirt.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -78,13 +79,24 @@ func (v *VRGInstance) kubeObjectsProtectPrimary(result *ctrl.Result) {
 		return
 	}
 
-	if v.instance.Spec.PrepareForFinalSync || v.instance.Spec.RunFinalSync {
+	if v.shouldSkipKubeObjectsCapture() {
 		v.log.Info("Skipping kube objects capture in final sync case")
 
 		return
 	}
 
 	v.kubeObjectsProtect(result)
+}
+
+// shouldSkipKubeObjectsCapture reports whether kube-object capture should stay
+// skipped for relocate final sync: Spec final-sync flags, or the sticky
+// SkipCaptureAnnotation left until the VRG becomes Secondary.
+func (v *VRGInstance) shouldSkipKubeObjectsCapture() bool {
+	if v.instance.Spec.PrepareForFinalSync || v.instance.Spec.RunFinalSync {
+		return true
+	}
+
+	return v.instance.GetAnnotations()[SkipCaptureAnnotation] == SkipCaptureAnnotationValue
 }
 
 func (v *VRGInstance) kubeObjectsProtect(
@@ -103,6 +115,10 @@ func (v *VRGInstance) kubeObjectsProtect(
 		return
 	}
 
+	if v.blockKubeObjectsCaptureVMIWithoutVM(result) {
+		return
+	}
+
 	vrg := v.instance
 	status := &vrg.Status.KubeObjectProtection
 
@@ -117,6 +133,80 @@ func (v *VRGInstance) kubeObjectsProtect(
 	v.kubeObjectsCaptureStartOrResumeOrDelay(result,
 		captureToRecoverFrom,
 	)
+}
+
+// blockKubeObjectsCaptureVMIWithoutVM skips capture when VMI/VM consistency
+// cannot be established.
+func (v *VRGInstance) blockKubeObjectsCaptureVMIWithoutVM(result *ctrl.Result) bool {
+	blocked, err := v.kubeObjectsCaptureHasVMIWithoutVM()
+	if err != nil {
+		v.log.Error(err, "Kube objects capture VMI/VM consistency check failed")
+		v.kubeObjectsCaptureStatusFalse("KubeObjectsCaptureVMCheckError", err.Error())
+
+		result.Requeue = true
+	} else if blocked {
+		v.log.Info("Skipping kube objects capture: VirtualMachineInstance present without VirtualMachine")
+		v.kubeObjectsCaptureStatusFalse("KubeObjectsCaptureVMMissing",
+			"VirtualMachineInstance present without VirtualMachine")
+		delaySetIfLess(result, kubeObjectsCaptureInterval(v.instance.Spec.KubeObjectProtection), v.log)
+	}
+
+	return err != nil || blocked
+}
+
+// kubeObjectsCaptureHasVMIWithoutVM reports whether any non-terminating protected
+// VirtualMachineInstance lacks a non-terminating owning VirtualMachine.
+func (v *VRGInstance) kubeObjectsCaptureHasVMIWithoutVM() (bool, error) {
+	kop := v.instance.Spec.KubeObjectProtection
+	if !util.IsVMRecipe(kop) {
+		return false, nil
+	}
+
+	namespaces := kop.RecipeParameters[recipecore.ProtectedVMNamespace]
+	if len(namespaces) == 0 && v.instance.Spec.ProtectedNamespaces != nil {
+		namespaces = *v.instance.Spec.ProtectedNamespaces
+	}
+
+	selectors := make([]client.ListOption, 0, len(kop.RecipeParameters[recipecore.K8SLabelSelector]))
+	for _, ls := range kop.RecipeParameters[recipecore.K8SLabelSelector] {
+		selectors = append(selectors,
+			client.MatchingLabels{recipecore.VMLabelSelector: ls})
+	}
+
+	for _, ns := range namespaces {
+		for _, selector := range selectors {
+			vmiList := &virtv1.VirtualMachineInstanceList{}
+			if err := v.reconciler.Client.List(v.ctx, vmiList,
+				client.InNamespace(ns), selector); err != nil {
+				return false, err
+			}
+
+			if v.kubeObjectsCaptureVMIsMissingOwningVM(vmiList.Items) {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
+}
+
+// kubeObjectsCaptureVMIsMissingOwningVM returns true if any non-terminating VMI
+// lacks a non-terminating owning VirtualMachine.
+func (v *VRGInstance) kubeObjectsCaptureVMIsMissingOwningVM(
+	vmis []virtv1.VirtualMachineInstance,
+) bool {
+	for i := range vmis {
+		if !vmis[i].DeletionTimestamp.IsZero() {
+			continue
+		}
+
+		owner, err := util.IsOwnedByVM(v.ctx, v.reconciler.Client, &vmis[i], v.log)
+		if err != nil || !owner.GetDeletionTimestamp().IsZero() {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (v *VRGInstance) kubeObjectsCaptureStartOrResumeOrDelay(
@@ -659,6 +749,14 @@ func (v *VRGInstance) kubeObjectsCaptureComplete(
 	labels map[string]string, startTime metav1.Time, annotations map[string]string,
 ) {
 	vrg := v.instance
+
+	// Freeze CaptureToRecoverFrom for the leaving-site final-sync / sticky
+	// skip-capture window so a capture that finishes during or after
+	// leaving-site cleanup cannot become the restore pointer.
+	if v.shouldSkipKubeObjectsCapture() {
+		return
+	}
+
 	captureToRecoverFromIdentifier := &vrg.Status.KubeObjectProtection.CaptureToRecoverFrom
 
 	startGeneration, err := strconv.ParseInt(

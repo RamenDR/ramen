@@ -2031,6 +2031,13 @@ func (d *DRPCInstance) updateVRGOptionalFields(vrg, vrgFromView *rmn.VolumeRepli
 
 // setVRGAnnotations sets all VRG annotations from DRPC
 func (d *DRPCInstance) setVRGAnnotations(vrg *rmn.VolumeReplicationGroup, homeCluster string) {
+	// Preserve sticky skip-capture across MW annotation rebuilds until
+	// updateVRGState clears it on Secondary. Also set it the first time
+	// prepare/run final sync Spec flags are applied.
+	preserveSkipCapture := vrg.GetAnnotations()[SkipCaptureAnnotation] == SkipCaptureAnnotationValue ||
+		vrg.Spec.PrepareForFinalSync ||
+		vrg.Spec.RunFinalSync
+
 	// Create base annotations that are always present
 	vrg.ObjectMeta.Annotations = map[string]string{
 		DestinationClusterAnnotationKey:       homeCluster,
@@ -2045,6 +2052,10 @@ func (d *DRPCInstance) setVRGAnnotations(vrg *rmn.VolumeReplicationGroup, homeCl
 		vrg.Annotations[DRPCTestFailoverDryRunAnnotation] = d.instance.GetAnnotations()[DRPCTestFailoverDryRunAnnotation]
 	} else {
 		vrg.Annotations[DRPCTestFailoverDryRunAnnotation] = "false"
+	}
+
+	if preserveSkipCapture {
+		vrg.Annotations[SkipCaptureAnnotation] = SkipCaptureAnnotationValue
 	}
 
 	// Propagate global VGR label to VRG for consensus checks.
@@ -2663,9 +2674,10 @@ func (d *DRPCInstance) updateVRGState(clusterName string, state rmn.ReplicationS
 	d.updateVRGOptionalFields(vrg, d.vrgs[clusterName], clusterName)
 
 	if state == rmn.Secondary || d.isFailoverPromotion(clusterName) {
-		// Turn off the final sync flags
+		// Turn off the final sync flags and sticky skip-capture annotation
 		vrg.Spec.PrepareForFinalSync = false
 		vrg.Spec.RunFinalSync = false
+		delete(vrg.Annotations, SkipCaptureAnnotation)
 
 		// if vrg.Annotations[DRPCTestFailoverDryRunAnnotation] == DRPCTestFailoverDryRunAnnotationValueTrue {
 		// 	vrg.Annotations[DRPCTestFailoverDryRunAnnotation] = "false"
