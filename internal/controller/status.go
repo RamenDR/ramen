@@ -74,6 +74,11 @@ const (
 	// Visibility mirror of the VR/VGR Replicating condition (status, reason, CSI message).
 	// Left unset when the VR does not report Replicating.
 	VRGConditionTypeReplicationHealthy = "ReplicationHealthy"
+
+	// Indicates whether the kubevirt-velero-plugin is detected, enabled and loaded in
+	// the target Velero/OADP installation. Only set on VRGs protecting VM workloads;
+	// absent means not applicable.
+	VRGConditionTypeKubeVirtBackupReady = "KubeVirtBackupReady"
 )
 
 // VRG condition reasons
@@ -126,6 +131,10 @@ const (
 	// Hook-specific condition reasons for better visibility of hook failures
 	VRGConditionReasonHookExecuted = "HookExecuted"
 	VRGConditionReasonHookFailed   = "HookFailed"
+
+	// KubeVirtBackupReady condition reasons.
+	VRGConditionReasonKubeVirtPluginPatching  = "Patching"
+	VRGConditionReasonKubeVirtPluginNotLoaded = "NotLoaded"
 )
 
 const (
@@ -551,6 +560,51 @@ func setVRGHookFailedCondition(conditions *[]metav1.Condition, observedGeneratio
 	util.SetStatusCondition(conditions, metav1.Condition{
 		Type:               VRGConditionTypeHooksReady,
 		Reason:             VRGConditionReasonHookFailed,
+		ObservedGeneration: observedGeneration,
+		Status:             metav1.ConditionFalse,
+		Message:            message,
+	})
+}
+
+// sets condition when the kubevirt-velero-plugin is confirmed mounted and loaded
+func setVRGKubeVirtBackupReadyCondition(conditions *[]metav1.Condition, observedGeneration int64, message string) {
+	util.SetStatusCondition(conditions, metav1.Condition{
+		Type:               VRGConditionTypeKubeVirtBackupReady,
+		Reason:             VRGConditionReasonReady,
+		ObservedGeneration: observedGeneration,
+		Status:             metav1.ConditionTrue,
+		Message:            message,
+	})
+}
+
+// sets condition while the Velero/OADP resource is being patched to enable the plugin
+func setVRGKubeVirtBackupPatchingCondition(conditions *[]metav1.Condition, observedGeneration int64, message string) {
+	util.SetStatusCondition(conditions, metav1.Condition{
+		Type:               VRGConditionTypeKubeVirtBackupReady,
+		Reason:             VRGConditionReasonKubeVirtPluginPatching,
+		ObservedGeneration: observedGeneration,
+		Status:             metav1.ConditionFalse,
+		Message:            message,
+	})
+}
+
+// sets condition when the plugin has been configured but isn't confirmed loaded yet
+// (e.g. Velero rollout still in progress)
+func setVRGKubeVirtBackupNotReadyCondition(conditions *[]metav1.Condition, observedGeneration int64, message string) {
+	util.SetStatusCondition(conditions, metav1.Condition{
+		Type:               VRGConditionTypeKubeVirtBackupReady,
+		Reason:             VRGConditionReasonKubeVirtPluginNotLoaded,
+		ObservedGeneration: observedGeneration,
+		Status:             metav1.ConditionFalse,
+		Message:            message,
+	})
+}
+
+// sets condition when detecting or enabling the plugin fails
+func setVRGKubeVirtBackupErrorCondition(conditions *[]metav1.Condition, observedGeneration int64, message string) {
+	util.SetStatusCondition(conditions, metav1.Condition{
+		Type:               VRGConditionTypeKubeVirtBackupReady,
+		Reason:             VRGConditionReasonError,
 		ObservedGeneration: observedGeneration,
 		Status:             metav1.ConditionFalse,
 		Message:            message,
