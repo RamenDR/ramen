@@ -289,3 +289,37 @@ func ParseVMInterfaceAddresses(raw string) map[string][]string {
 
 	return mapping
 }
+
+// VMExistsMatchingSelector returns true if at least one VirtualMachine resource
+// matching labelSelector exists in any of the given namespaces.
+func VMExistsMatchingSelector(
+	ctx context.Context,
+	k8sclient client.Client,
+	labelSelector *metav1.LabelSelector,
+	namespaces []string,
+) (bool, error) {
+	selector, err := metav1.LabelSelectorAsSelector(labelSelector)
+	if err != nil {
+		return false, err
+	}
+
+	for _, ns := range namespaces {
+		vmList := &virtv1.VirtualMachineList{}
+
+		listOptions := []client.ListOption{
+			client.InNamespace(ns),
+			client.MatchingLabelsSelector{Selector: selector},
+			client.Limit(1),
+		}
+
+		if err := k8sclient.List(ctx, vmList, listOptions...); err != nil {
+			return false, err
+		}
+
+		if len(vmList.Items) > 0 {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
