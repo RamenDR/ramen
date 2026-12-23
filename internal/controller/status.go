@@ -238,6 +238,18 @@ func newVRGAsDataNotProtectedCondition(observedGeneration int64, message string)
 	}
 }
 
+// sets DataProtected false with the Progressing reason, for a PVC that is waiting to become protected, as opposed
+// to Error (a failure) or Replicating (data is flowing).
+func setVRGDataProtectedProgressingCondition(conditions *[]metav1.Condition, observedGeneration int64, message string) {
+	util.SetStatusCondition(conditions, metav1.Condition{
+		Type:               VRGConditionTypeDataProtected,
+		Reason:             VRGConditionReasonProgressing,
+		ObservedGeneration: observedGeneration,
+		Status:             metav1.ConditionFalse,
+		Message:            message,
+	})
+}
+
 func setVRGDataProtectionProgressCondition(conditions *[]metav1.Condition, observedGeneration int64, message string) {
 	util.SetStatusCondition(conditions, *newVRGDataProtectionProgressCondition(observedGeneration, message))
 }
