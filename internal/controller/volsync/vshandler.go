@@ -3563,6 +3563,15 @@ func (v *VSHandler) RetainPVForPVC(pvc corev1.PersistentVolumeClaim) error {
 		return nil
 	}
 
+	skip, err := v.shouldSkipPVRetention(pvc)
+	if err != nil {
+		return err
+	}
+
+	if skip {
+		return nil
+	}
+
 	pv := &corev1.PersistentVolume{}
 
 	if err := v.client.Get(v.ctx, types.NamespacedName{Name: pvc.Spec.VolumeName}, pv); err != nil {
@@ -3591,6 +3600,39 @@ func (v *VSHandler) RetainPVForPVC(pvc corev1.PersistentVolumeClaim) error {
 	v.log.Info("Retaining PV for VolSync PVC", "pvName", pv.Name, "pvcName", pvc.Name)
 
 	return v.client.Update(v.ctx, pv)
+}
+
+// shouldSkipPVRetention re-fetches the owner VRG so mid-flight RGD reconciles
+// do not re-apply Retain after Secondary teardown has undone it.
+func (v *VSHandler) shouldSkipPVRetention(pvc corev1.PersistentVolumeClaim) (bool, error) {
+	vrg, ok := v.owner.(*ramendrv1alpha1.VolumeReplicationGroup)
+	if !ok {
+		return false, nil
+	}
+
+	currentVRG := &ramendrv1alpha1.VolumeReplicationGroup{}
+
+	err := v.client.Get(v.ctx, types.NamespacedName{Name: vrg.GetName(), Namespace: vrg.GetNamespace()}, currentVRG)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			v.log.Info("Skipping PV retain; owner VRG is not found",
+				"vrgName", vrg.GetName(), "vrgNamespace", vrg.GetNamespace(), "pvcName", pvc.Name)
+
+			return true, nil
+		}
+
+		return false, fmt.Errorf("failed to get owner VRG %s/%s before retain: %w",
+			vrg.GetNamespace(), vrg.GetName(), err)
+	}
+
+	if util.ResourceIsDeleted(currentVRG) {
+		v.log.Info("Skipping PV retain; owner VRG is deleted",
+			"vrgName", currentVRG.GetName(), "vrgNamespace", currentVRG.GetNamespace(), "pvcName", pvc.Name)
+
+		return true, nil
+	}
+
+	return false, nil
 }
 
 func (v *VSHandler) UndoPVRetentionForPVC(pvc corev1.PersistentVolumeClaim) error {

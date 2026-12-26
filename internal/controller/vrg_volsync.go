@@ -1072,14 +1072,54 @@ func (v *VRGInstance) cleanupResources() error {
 			return err
 		}
 
-		if v.instance.Spec.ReplicationState == ramendrv1alpha1.Secondary {
-			if err := v.deleteDestinationPVC(protectedPVC.Name, protectedPVC.Namespace); err != nil {
-				return err
-			}
+		if err := v.cleanupSecondaryDestinationPVC(protectedPVC.Name, protectedPVC.Namespace); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+// cleanupSecondaryDestinationPVC waits for owned RGDs to be gone, then undoes PV
+// retention and deletes the destination PVC. No-op when the VRG is not Secondary.
+func (v *VRGInstance) cleanupSecondaryDestinationPVC(name, namespace string) error {
+	if v.instance.Spec.ReplicationState != ramendrv1alpha1.Secondary {
+		return nil
+	}
+
+	// Wait until owned RGDs are gone so an in-flight RGD reconcile cannot
+	// re-retain the PV after undo below. Requeue via error if any remain.
+	if err := v.ensureOwnedRGDsDeleted(); err != nil {
+		return err
+	}
+
+	return v.deleteDestinationPVC(name, namespace)
+}
+
+// ensureOwnedRGDsDeleted returns an error (to requeue) while any ReplicationGroupDestination
+// owned by this VRG still exists in the API server.
+func (v *VRGInstance) ensureOwnedRGDsDeleted() error {
+	rgdList := &ramendrv1alpha1.ReplicationGroupDestinationList{}
+	matchLabels := map[string]string{
+		util.VRGOwnerNameLabel:      v.instance.Name,
+		util.VRGOwnerNamespaceLabel: v.instance.Namespace,
+	}
+
+	err := v.reconciler.APIReader.List(v.ctx, rgdList, client.MatchingLabels(matchLabels))
+	if err != nil {
+		return fmt.Errorf("failed to list ReplicationGroupDestinations owned by VRG %s/%s: %w",
+			v.instance.Namespace, v.instance.Name, err)
+	}
+
+	if len(rgdList.Items) == 0 {
+		return nil
+	}
+
+	v.log.Info("Found ReplicationGroupDestination resource(s) pending delete",
+		"count", len(rgdList.Items), "vrgName", v.instance.Name, "vrgNamespace", v.instance.Namespace)
+
+	return fmt.Errorf("waiting for deletion of %d ReplicationGroupDestination resource(s) owned by VRG (%s/%s)",
+		len(rgdList.Items), v.instance.Namespace, v.instance.Name)
 }
 
 func (v *VRGInstance) deleteDestinationPVC(name, namespace string) error {
