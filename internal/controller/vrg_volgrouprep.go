@@ -862,7 +862,9 @@ func (v *VRGInstance) updateVGR(pvcs []*corev1.PersistentVolumeClaim,
 
 		log.Info("VolumeGroupReplication and VolumeReplicationGroup state match. Proceeding to status check")
 
-		return !requeue, v.checkVRStatus(pvcs, volRep, &volRep.Status.VolumeReplicationStatus), nil
+		requeueResult, ready := v.checkVGRStatusAndMembership(pvcs, volRep)
+
+		return requeueResult, ready, nil
 	}
 
 	volRep.Spec.ReplicationState = state
@@ -895,6 +897,82 @@ func (v *VRGInstance) updateVGR(pvcs []*corev1.PersistentVolumeClaim,
 	v.updatePVCsConditionsAfterStateChange(pvcs, state, "Updated VolumeGroupReplication resource")
 
 	return !requeue, false, nil
+}
+
+// vgrMembershipGateApplies reports whether VGR.status.persistentVolumeClaimsRefList can be trusted to decide
+// if a PVC is part of the volume group. csi-addons does not reconcile external (offloaded) VGRs, and global
+// VGRs are shared across VRGs, so their list is not authoritative. The gate is applied only to a running
+// Primary, as a Secondary or a deleted VRG tears the group down by design.
+func (v *VRGInstance) vgrMembershipGateApplies(vgr *volrep.VolumeGroupReplication) bool {
+	return !vgr.Spec.External &&
+		!v.hasGlobalVGRLabel() &&
+		!rmnutil.ResourceIsDeleted(v.instance) &&
+		v.instance.Spec.ReplicationState == ramendrv1alpha1.Primary
+}
+
+// splitPVCsByVGRMembership splits pvcs into those listed in VGR.status.persistentVolumeClaimsRefList
+// and those that are not. A PVC being deleted is reported as in the group, as csi-addons drops it from the
+// list by design and its unprotection is handled elsewhere.
+func splitPVCsByVGRMembership(pvcs []*corev1.PersistentVolumeClaim, vgr *volrep.VolumeGroupReplication,
+) (inGroup, notInGroup []*corev1.PersistentVolumeClaim) {
+	listed := make(map[string]struct{}, len(vgr.Status.PersistentVolumeClaimsRefList))
+	for _, ref := range vgr.Status.PersistentVolumeClaimsRefList {
+		listed[ref.Name] = struct{}{}
+	}
+
+	for _, pvc := range pvcs {
+		if _, ok := listed[pvc.Name]; ok || !pvc.GetDeletionTimestamp().IsZero() {
+			inGroup = append(inGroup, pvc)
+		} else {
+			notInGroup = append(notInGroup, pvc)
+		}
+	}
+
+	return inGroup, notInGroup
+}
+
+// checkVGRStatusAndMembership validates the VGR status for the PVCs that csi-addons lists as members of the
+// group. A PVC that is not listed is not replicated by the group, so it is reported as not ready and not
+// protected with no last sync information, regardless of the VGR Completed condition. Returns (requeue, ready).
+func (v *VRGInstance) checkVGRStatusAndMembership(pvcs []*corev1.PersistentVolumeClaim,
+	vgr *volrep.VolumeGroupReplication,
+) (bool, bool) {
+	const requeue = true
+
+	status := &vgr.Status.VolumeReplicationStatus
+
+	if !v.vgrMembershipGateApplies(vgr) {
+		return !requeue, v.checkVRStatus(pvcs, vgr, status)
+	}
+
+	inGroup, notInGroup := splitPVCsByVGRMembership(pvcs, vgr)
+	if len(notInGroup) == 0 {
+		return !requeue, v.checkVRStatus(pvcs, vgr, status)
+	}
+
+	v.updatePVCsNotInVolumeGroup(notInGroup, vgr.Name)
+
+	if len(inGroup) > 0 {
+		v.checkVRStatus(inGroup, vgr, status)
+	}
+
+	return requeue, false
+}
+
+// updatePVCsNotInVolumeGroup marks PVCs that are not listed in the VGR status as not ready and not protected,
+// and clears their last sync information.
+func (v *VRGInstance) updatePVCsNotInVolumeGroup(pvcs []*corev1.PersistentVolumeClaim, vgrName string) {
+	msg := fmt.Sprintf("NotInVolumeGroup: PVC is not listed in VolumeGroupReplication %s status, "+
+		"waiting for it to join the volume group", vgrName)
+
+	for idx := range pvcs {
+		pvc := pvcs[idx]
+
+		v.log.Info("PVC is not part of the VolumeGroupReplication status", "pvc", pvc.Name, "vgr", vgrName)
+		v.updatePVCDataReadyCondition(pvc.Namespace, pvc.Name, VRGConditionReasonProgressing, msg)
+		v.updatePVCDataProtectedCondition(pvc.Namespace, pvc.Name, VRGConditionReasonProgressing, msg)
+		v.updatePVCLastSyncCounters(pvc, nil)
+	}
 }
 
 // updatePVCsConditionsAfterStateChange updates PVC conditions after a VR or VGR Spec state change.

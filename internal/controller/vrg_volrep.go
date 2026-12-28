@@ -2387,8 +2387,9 @@ func setPVCDataProtectedCondition(protectedPVC *ramendrv1alpha1.ProtectedPVC, re
 	// When VRG = Secondary && VolRep's Degraded = False && Resyncing = False
 	case reason == VRGConditionReasonDataProtected:
 		setVRGAsDataProtectedCondition(&protectedPVC.Conditions, observedGeneration, message)
+	// When the PVC is waiting to become protected, for example until csi-addons lists it in the volume group
 	case reason == VRGConditionReasonProgressing:
-		setVRGAsDataNotProtectedCondition(&protectedPVC.Conditions, observedGeneration, message)
+		setVRGDataProtectedProgressingCondition(&protectedPVC.Conditions, observedGeneration, message)
 	case reason == VRGConditionReasonErrorUnknown:
 		setVRGDataErrorUnknownCondition(&protectedPVC.Conditions, observedGeneration, message)
 	default:
@@ -3616,14 +3617,17 @@ func (v *VRGInstance) aggregateVolRepDataProtectedCondition() *metav1.Condition 
 			continue
 		}
 
+		// VRGConditionReasonProgressing => the PVC is not protected yet, for example it is not part of the
+		// volume group. It must not leave the VRG reported as protected, and it is not replicating either.
 		if condition.Reason == VRGConditionReasonError ||
-			condition.Reason == VRGConditionReasonErrorUnknown {
+			condition.Reason == VRGConditionReasonErrorUnknown ||
+			condition.Reason == VRGConditionReasonProgressing {
 			vrgProtected = false
-			// Even a single pvc seeing error means, entire VRG marks this
-			// condition as error. Set vrgReplicating to false
+			// Even a single pvc seeing error or not being protected yet means, entire VRG marks this
+			// condition as not protected. Set vrgReplicating to false
 			vrgReplicating = false
 
-			v.log.Info(fmt.Sprintf("Condition %s has error reason %s for vrg",
+			v.log.Info(fmt.Sprintf("Condition %s has reason %s for vrg",
 				VRGConditionTypeDataProtected, condition.Reason))
 
 			break
