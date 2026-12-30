@@ -28,6 +28,8 @@ const (
 	externalRecipeCleanupMWName   = "recipe-subscription-openshift-storage"
 	recipeCRDName                 = "recipes.ramendr.openshift.io"
 	ownershipReleasedLabel        = "odf.openshift.io/ownership-released"
+	// legacyRecipeStartingCSV was the former default Recipe starting CSV.
+	legacyRecipeStartingCSV = "recipe.v0.0.1"
 )
 
 func drClusterDeploy(drClusterInstance *drclusterInstance, ramenConfig *rmn.RamenConfig) error {
@@ -149,9 +151,15 @@ func appendRecipeSubscriptionManageOrCreate(
 ) ([]interface{}, error) {
 	if mwSub != nil {
 		if recipeSubscriptionSpecMatches(mwSub, ramenConfig) {
+			migrateLegacyRecipeStartingCSV(mwSub, ramenConfig)
+
 			return append(objects, mwSub), nil
 		}
-	} else if !skipCRDGate {
+
+		return append(objects, recipeSubscription(ramenConfig)), nil
+	}
+
+	if !skipCRDGate {
 		ignore, err := ignoreCreateWhenRecipeCRDPresent(mcv, mwu, drcluster.Name)
 		if err != nil {
 			return nil, err
@@ -162,16 +170,28 @@ func appendRecipeSubscriptionManageOrCreate(
 		}
 	}
 
-	return append(objects,
-		subscription(
-			recipeSubscriptionName,
-			recipeSubscriptionNamespaceNameOrDefault(ramenConfig),
-			recipeSubscriptionChannelNameOrDefault(ramenConfig),
-			recipeSubscriptionPackageNameOrDefault(ramenConfig),
-			recipeSubscriptionCatalogSourceNameOrDefault(ramenConfig),
-			recipeSubscriptionCatalogSourceNamespaceNameOrDefault(ramenConfig),
-			recipeSubscriptionClusterServiceVersionNameOrDefault(ramenConfig),
-		)), nil
+	return append(objects, recipeSubscription(ramenConfig)), nil
+}
+
+// Migrate Subscriptions created with the former placeholder starting CSV, which
+// does not exist in any catalog. Explicitly configured values are preserved.
+func migrateLegacyRecipeStartingCSV(mwSub *operatorsv1alpha1.Subscription, ramenConfig *rmn.RamenConfig) {
+	if mwSub.Spec.StartingCSV == legacyRecipeStartingCSV &&
+		recipeSubscriptionClusterServiceVersionName(ramenConfig) == "" {
+		mwSub.Spec.StartingCSV = ""
+	}
+}
+
+func recipeSubscription(ramenConfig *rmn.RamenConfig) *operatorsv1alpha1.Subscription {
+	return subscription(
+		recipeSubscriptionName,
+		recipeSubscriptionNamespaceNameOrDefault(ramenConfig),
+		recipeSubscriptionChannelNameOrDefault(ramenConfig),
+		recipeSubscriptionPackageNameOrDefault(ramenConfig),
+		recipeSubscriptionCatalogSourceNameOrDefault(ramenConfig),
+		recipeSubscriptionCatalogSourceNamespaceNameOrDefault(ramenConfig),
+		recipeSubscriptionClusterServiceVersionName(ramenConfig),
+	)
 }
 
 func recipeSubscriptionSpecMatches(sub *operatorsv1alpha1.Subscription, ramenConfig *rmn.RamenConfig) bool {
